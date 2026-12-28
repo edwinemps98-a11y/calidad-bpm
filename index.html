@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f5566">
+<meta name="description" content="Inspecciones de BPM, observaciones con foto, informe PDF e indicadores.">
+<title>Calidad BPM</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="vista"><p class="cargando">Abriendo…</p></main>
+<nav id="nav" aria-label="Secciones">
+  <button data-act="nav" data-v="inicio"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Inicio</button>
+  <button data-act="nav" data-v="obs"><svg viewBox="0 0 24 24"><path d="M12 3L2 20h20zM12 10v4M12 17h.01"/></svg>Observaciones</button>
+  <button data-act="nav" data-v="insps"><svg viewBox="0 0 24 24"><path d="M9 4h6v3H9zM9 5H5v16h14V5h-4M8.5 14l2.5 2.5 4.5-5"/></svg>Checklist</button>
+  <button data-act="nav" data-v="kpi"><svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-9M15 6h6v6"/></svg>KPI</button>
+  <button data-act="nav" data-v="ajustes"><svg viewBox="0 0 24 24"><path d="M3 6h11M18 6h3M3 12h4M11 12h10M3 18h13M20 18h1"/><circle cx="16" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Ajustes</button>
+</nav>
+<div id="hoja" class="hoja" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="f-camara" accept="image/*" capture="environment" hidden>
+<input type="file" id="f-galeria" accept="image/*" multiple hidden>
+<input type="file" id="f-restaurar" accept=".json,application/json" hidden>
+<script src="pdf.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,715 @@
+/* Calidad BPM — inspecciones, observaciones con foto, informe PDF e indicadores.
+   Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
+'use strict';
+const VERSION = '1.2.0';
+const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
+
+/* ================= Utilidades ================= */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const z2 = n => String(n).padStart(2, '0');
+const isoDate = d => d.getFullYear() + '-' + z2(d.getMonth() + 1) + '-' + z2(d.getDate());
+const hoyISO = () => isoDate(new Date());
+const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parseISO(s); d.setDate(d.getDate() + n); return isoDate(d); };
+const dias = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000);
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'setiembre', 'octubre', 'noviembre', 'diciembre'];
+const fLarga = s => { const d = parseISO(s); return `${DIAS[d.getDay()]} ${d.getDate()} de ${MESES[d.getMonth()]}`; };
+const fCorta = s => { const d = parseISO(s); return `${d.getDate()} ${MESES[d.getMonth()].slice(0, 3)}`; };
+const fNum = s => s ? s.split('-').reverse().join('/') : '';
+const lunes = s => addDays(s, -((parseISO(s).getDay() + 6) % 7));
+/* Semana ISO (lunes a domingo): coincide con S39 = 21/09/2026. */
+function semana(s) {
+  const j = parseISO(addDays(lunes(s), 3)), y = j.getFullYear();
+  return {y, n: 1 + Math.floor(dias(`${y}-01-01`, isoDate(j)) / 7)};
+}
+const semTxt = s => 'S' + z2(semana(s).n);
+const semKey = s => { const w = semana(s); return w.y + '-' + z2(w.n); };
+const prom = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+const pct = v => v == null ? 's/d' : (v * 100).toFixed(1) + '%';
+function toast(msg, ms = 2400) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), ms); }
+
+/* ================= Base de datos local ================= */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const q = indexedDB.open('calidad-bpm', 1);
+      q.onupgradeneeded = () => { const d = q.result; d.createObjectStore('rec', {keyPath: 'id'}); d.createObjectStore('fotos', {keyPath: 'id'}); d.createObjectStore('kv'); };
+      q.onsuccess = () => { this.db = q.result; res(); }; q.onerror = () => rej(q.error);
+    });
+  },
+  tx(st, modo, fn) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(st, modo), r = fn(t.objectStore(st));
+      t.oncomplete = () => res(r && 'result' in r ? r.result : undefined); t.onerror = t.onabort = () => rej(t.error);
+    });
+  },
+  all(st) { return this.tx(st, 'readonly', s => s.getAll()); },
+  get(st, k) { return this.tx(st, 'readonly', s => s.get(k)); },
+  put(st, arr) { return arr.length ? this.tx(st, 'readwrite', s => { arr.forEach(r => s.put(r)); }) : Promise.resolve(); },
+  del(st, ids) { return ids.length ? this.tx(st, 'readwrite', s => { ids.forEach(i => s.delete(i)); }) : Promise.resolve(); },
+  set(k, v) { return this.tx('kv', 'readwrite', s => s.put(v, k)); },
+};
+
+/* ================= Catálogos ================= */
+const ICONOS = {
+  personal: '<circle cx="12" cy="7" r="4"/><path d="M4 21c0-4.5 3.5-7 8-7s8 2.500 8 7"/>',
+  limpieza: '<path d="M14 3l-3 9M7 12h9l2 9H5zM9 17v4M13 17v4"/>',
+  infra: '<path d="M3 21h18M5 21V8l7-5 7 5v13M10 21v-6h4v6"/>',
+  equipos: '<circle cx="12" cy="12" r="3.200"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M18.400 5.600l-2.100 2.100M7.700 16.300l-2.100 2.100"/>',
+  registros: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h4"/>',
+  fifo: '<path d="M3 8h13M12 4l4 4-4 4M21 16H8M12 12l-4 4 4 4"/>',
+  proceso: '<path d="M10 14V5a2 2 0 1 1 4 0v9a4 4 0 1 1-4 0zM12 9v8"/>',
+  plagas: '<ellipse cx="12" cy="14" rx="4.500" ry="6"/><path d="M9 5l2 3M15 5l-2 3M3 10l4.500 2M21 10l-4.500 2M3 19l4.500-2M21 19l-4.500-2"/>',
+  check: '<path d="M9 4h6v3H9zM9 5H5v16h14V5h-4M8.500 14l2.500 2.500 4.500-5"/>',
+  pdf: '<path d="M6 3h9l4 4v14H6zM12 10v7M9 14.500l3 3 3-3"/>',
+};
+const ic = k => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONOS[k] || ICONOS.registros}</svg>`;
+const CATS = ['Higiene del personal', 'Limpieza y desinfección', 'Infraestructura', 'Equipos y utensilios', 'Control del proceso', 'Control de plagas y residuos'];
+const CORTO = {'Higiene del personal': 'Higiene|personal', 'Limpieza y desinfección': 'Limpieza y|desinf.', 'Infraestructura': 'Infraes-|tructura', 'Equipos y utensilios': 'Equipos /|utensilios',
+  'Control del proceso': 'Control|proceso', 'Control de plagas y residuos': 'Plagas /|residuos', 'Uniforme sucio': 'Uniforme|sucio', 'Presencia de barba y/o bigote': 'Barba /|bigote',
+  'Uñas sucias y/o largas': 'Uñas', 'Uniforme y/o EPP en mal estado': 'EPP en|mal estado', 'Uso incorrecto de la toca y/o cubertor': 'Toca /|cubertor'};
+const TIPOS = {
+  personal: {n: 'Personal', t: 'BPM del personal', cat: CATS[0], fr: []},
+  limpieza: {n: 'Limpieza', t: 'Limpieza y desinfección', cat: CATS[1], fr: ['Deficiente limpieza de ', 'Residuos de masa en ', 'Producto químico sin identificar en ']},
+  infra: {n: 'Infraestructura', t: 'Infraestructura en mal estado', cat: CATS[2], fr: ['Grietas y desprendimiento de pintura en ', 'Luminaria apagada o en mal estado en ', 'Filtración o fuga de agua en ', 'Cortina rota en ']},
+  equipos: {n: 'Equipos', t: 'Equipos y utensilios', cat: CATS[3], fr: ['Equipo en mal estado: ', 'Falta de limpieza en ', 'Utensilio roto o con corrosión: ']},
+  registros: {n: 'Registros', t: 'Registros sin llenar', cat: CATS[4], fr: ['Falta actualizar los registros de ', 'Registro sin firma: ', 'Registro con datos incompletos: ']},
+  fifo: {n: 'FIFO', t: 'No se respeta FIFO', cat: CATS[4], fr: ['No se respeta FIFO en ', 'Producto sin rotular: ', 'Producto vencido: ']},
+  proceso: {n: 'Proceso', t: 'Control del proceso', cat: CATS[4], fr: ['No se respeta FIFO en ', 'Falta actualizar los registros de ', 'Temperatura fuera de rango en ', 'Peso fuera de parámetro en ', 'Producto expuesto en ', 'Riesgo de contaminación cruzada en ']},
+  plagas: {n: 'Plagas', t: 'Plagas y residuos', cat: CATS[5], fr: ['Evidencia de plagas en ', 'Trampa en mal estado en ', 'Residuos acumulados en ']},
+};
+const INCID = ['Uniforme sucio', 'Presencia de barba y/o bigote', 'Uñas sucias y/o largas', 'Uniforme y/o EPP en mal estado', 'Uso incorrecto de la toca y/o cubertor',
+  'Uso de joyas, reloj u objetos personales', 'Lavado incorrecto de manos y/o botas', 'Síntomas visibles de enfermedad', 'Uso de celular o consumo de alimentos'];
+const AREAS_P = ['Producción', 'Almacén', 'Service', 'Mantenimiento', 'Otra'];
+const AREAS = ['Sala de producción', 'Tamizado', 'Estación previa', 'Cámara de refrigeración', 'Cámara de congelación', 'Lavado de bandejas', 'Bandejas sucias', 'Secado de bandejas', 'Almacén de secos', 'Vestuarios y baños', 'Pasadizo', 'Recepción y despacho', 'Cuarto de desechos'];
+/* Checklist de BPM y PHS (38 ítems): [categoría, texto, tipo de observación, incidencia sugerida] */
+const ITEMS = [
+  [0, 'Personal con uniforme completo, limpio y en buen estado', 'personal', 0], [0, 'Cabello completamente protegido', 'personal', 4], [0, 'Uñas cortas, limpias y sin esmalte', 'personal', 2],
+  [0, 'Ausencia de barba y/o bigote', 'personal', 1], [0, 'Personal sin joyas, relojes ni objetos personales', 'personal', 5], [0, 'Limpieza correcta de manos y botas', 'personal', 6],
+  [0, 'Personal sin síntomas visibles de enfermedad', 'personal', 7], [0, 'No se consumen alimentos ni se utilizan celulares durante la producción', 'personal', 8],
+  [1, 'Equipos y superficies limpios antes de iniciar la producción, en sala de producción'], [1, 'Equipos y superficies limpios, en las demás áreas'], [1, 'Mesas, balanza y etiquetadoras correctamente desinfectadas'],
+  [1, 'Productos químicos identificados y almacenados correctamente'], [1, 'Concentración del desinfectante dentro del parámetro establecido'], [1, 'Registros de limpieza completos y actualizados', 'registros'], [1, 'Ausencia de residuos acumulados en las áreas'],
+  [2, 'Pisos, paredes y techos limpios y en buen estado'], [2, 'Puertas y ventanas protegidas, operativas y en buen estado'], [2, 'Luminarias protegidas y en buen estado'], [2, 'Cámaras de frío, vestuarios y almacén limpios y en buen estado'],
+  [2, 'Lavamanos abastecido con jabón y papel para secado'], [2, 'Drenajes limpios, protegidos y sin olores'], [2, 'Ausencia de filtraciones o condensación'],
+  [3, 'Equipos limpios, operativos y en buen estado'], [3, 'Utensilios íntegros, sin roturas ni corrosión'], [3, 'Equipos de medición limpios y operativos'], [3, 'Cámaras de frío dentro de la temperatura establecida'],
+  [4, 'Materias primas identificadas y dentro de su vida útil'], [4, 'Temperaturas y pesos del proceso dentro de los parámetros establecidos'], [4, 'Productos protegidos durante la elaboración'], [4, 'Cumplimiento del sistema FIFO', 'fifo'],
+  [4, 'Alérgenos identificados y controlados'], [4, 'Registros de procesos completos y actualizados', 'registros'], [4, 'Ausencia de riesgo de contaminación cruzada'],
+  [5, 'Ausencia de plagas o evidencias de su presencia'], [5, 'Trampas y dispositivos de control en condiciones adecuadas'], [5, 'Cumplimiento del programa de control de plagas'], [5, 'Contenedores de residuos limpios, identificados y con tapa'], [5, 'Residuos retirados oportunamente de las áreas'],
+].map(([c, t, tipo, inc], i) => ({n: i + 1, c, cat: CATS[c], t, tipo: tipo || ['personal', 'limpieza', 'infra', 'equipos', 'proceso', 'plagas'][c], inc: inc == null ? '' : INCID[inc]}));
+
+/* ================= Estado y cálculos ================= */
+const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: ''};
+const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, pareto: 'bpm', insp: null, falta: false, urls: new Map(), instalable: null};
+const guardarCfg = () => DB.set('cfg', S.cfg);
+let _obs = null, _rep = null;
+const invalidar = () => { _obs = _rep = null; };
+const obs = () => _obs || (_obs = [...S.recs.values()].filter(r => r.tipo === 'obs').sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0)));
+const insps = () => [...S.recs.values()].filter(r => r.tipo === 'insp').sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
+const listas = () => insps().filter(i => i.listo);
+const obsDe = (iid, n) => obs().filter(o => o.insp === iid && (n == null || o.item === n));
+/* En el Pareto de BPM y PHS solo entra lo del personal que salió del checklist (igual que en el Excel). */
+const enChecklist = o => o.clase !== 'personal' || !!o.insp || !!o.chk;
+const pctInsp = i => { if (i.pct != null) return i.pct; const v = Object.values(i.resp || {}), c = v.filter(x => x === 'c').length, nc = v.filter(x => x === 'nc').length; return c + nc ? c / (c + nc) : null; };
+const estado = o => o.estado === 'cerrado' ? 'cerrado' : o.compromiso && o.compromiso < hoyISO() ? 'vencido' : 'abierto';
+const EST = {abierto: 'Abierto', vencido: 'Vencido', cerrado: 'Cerrado'};
+const titulo = (o, oculto) => o.clase === 'personal' ? `${oculto ? 'Colaborador' : o.persona || 'Colaborador'}: ${o.incidencia}${o.desc ? '. ' + o.desc : ''}` : o.desc;
+const clavePersona = n => norm(n).split(' ').sort().join(' ');
+/* Reincidencia: la misma persona con la misma incidencia, o el mismo tipo en la misma área, dentro de los 30 días anteriores. */
+function repetidas() {
+  if (_rep) return _rep;
+  const ult = new Map(); _rep = new Set();
+  for (const o of obs().slice().reverse()) {
+    let k = o.clase === 'personal' ? (o.persona ? 'p|' + clavePersona(o.persona) + '|' + o.incidencia : '')
+      : o.area || ['registros', 'fifo'].includes(o.clase) ? 'o|' + o.clase + '|' + norm(o.area) : '';
+    if (!k) continue;
+    const a = ult.get(k); if (a && a !== o.fecha && dias(a, o.fecha) <= 30) _rep.add(o.id);
+    ult.set(k, o.fecha);
+  }
+  return _rep;
+}
+const entre = (l, a, b) => l.filter(r => r.fecha >= a && r.fecha <= b);
+function medir(a, b) {
+  const os = entre(obs(), a, b), is = entre(listas(), a, b), hoy = hoyISO();
+  const sems = l => new Set([...l, ...is.filter(i => i.pct == null)].map(r => semKey(r.fecha))).size;
+  const W = sems(os), Wb = sems(os.filter(enChecklist));   // semanas con registros; Wb = con checklist u observaciones de planta
+  const venc = obs().filter(o => o.clase !== 'personal' && o.compromiso && o.compromiso > o.fecha && o.compromiso >= a && o.compromiso <= b && (o.compromiso < hoy || o.estado === 'cerrado'));
+  return {W, n: os.length, insps: is.length, cumpl: prom(is.map(pctInsp).filter(v => v != null)),
+    bpm: Wb ? os.filter(enChecklist).length / Wb : null, pers: W ? os.filter(o => o.clase === 'personal').length / W : null,
+    tiempo: venc.length ? venc.filter(o => o.estado === 'cerrado' && (!o.cierre || o.cierre <= o.compromiso)).length / venc.length : null,
+    rep: os.length ? os.filter(o => repetidas().has(o.id)).length / os.length : null};
+}
+const INDIC = [
+  ['cumpl', 'Cumplimiento del checklist BPM', 1, 1], ['bpm', 'Observaciones de BPM y PHS por semana', -1, 0], ['pers', 'Observaciones del personal por semana', -1, 0],
+  ['tiempo', 'Observaciones cerradas a tiempo', 1, 1], ['rep', 'Observaciones que se repiten', -1, 1]];
+/* Compara el periodo con el inmediatamente anterior de igual duración. */
+function evaluar(a, b) {
+  const n = dias(a, b) + 1, pa = addDays(a, -n), pb = addDays(a, -1), act = medir(a, b), ant = medir(pa, pb);
+  const filas = INDIC.map(([k, label, signo, esPct]) => {
+    const v = act[k], u = ant[k]; let r = 'sd';
+    if (v != null && u != null) { const d = v - u; r = Math.abs(d) < (esPct ? .005 : .05) ? 'igual' : d * signo > 0 ? 'mejora' : 'empeora'; }
+    return {k, label, esPct, v, u, r};
+  });
+  const m = filas.filter(f => f.r === 'mejora').length, e = filas.filter(f => f.r === 'empeora').length, t = filas.filter(f => f.r !== 'sd').length;
+  const res = !t ? 'sd' : m > e ? 'mejora' : e > m ? 'empeora' : 'mixto';
+  const aviso = t && n >= 28 && Math.min(act.W, ant.W) * 2 < Math.max(act.W, ant.W) ? `Ojo: hay registros en ${act.W} semanas del periodo actual y en ${ant.W} del anterior, así que la comparación es poco firme.` : '';
+  return {a, b, pa, pb, act, ant, filas, res, aviso, tit: {sd: 'Aún no hay datos para comparar', mejora: 'Estamos mejorando', empeora: 'Estamos retrocediendo', mixto: 'Sin un cambio claro'}[res],
+    det: t ? `De ${t} indicadores comparables, ${m} ${m === 1 ? 'mejora' : 'mejoran'} y ${e} ${e === 1 ? 'empeora' : 'empeoran'}.` : 'Se necesitan registros en este periodo y en el anterior.'};
+}
+const fmtInd = (f, v) => v == null ? 's/d' : f.esPct ? pct(v) : v.toFixed(1);
+const cambio = f => f.r === 'sd' ? 'sin comparación' : f.r === 'igual' ? 'sin cambio' : `${f.v > f.u ? '▲' : '▼'} ${f.r === 'mejora' ? 'mejora' : 'empeora'}`;
+function paretoDe(lista, modo) {
+  const m = new Map(modo === 'bpm' ? CATS.map(c => [c, 0]) : []);
+  const l = lista.filter(o => modo === 'bpm' ? enChecklist(o) : o.clase === 'personal');
+  l.forEach(o => { const k = modo === 'bpm' ? o.cat : o.incidencia; m.set(k, (m.get(k) || 0) + 1); });
+  let ac = 0; return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => { ac += n; return {k, n, p: l.length ? n / l.length : 0, ac: l.length ? ac / l.length : 0}; });
+}
+function semanasBpm(max, hasta = '9999') {
+  const m = new Map();
+  listas().filter(i => i.fecha <= hasta).forEach(i => { const k = semKey(i.fecha), p = pctInsp(i); if (p == null) return; if (!m.has(k)) m.set(k, {k, s: semTxt(i.fecha), f: lunes(i.fecha), v: []}); m.get(k).v.push(p); });
+  return [...m.values()].sort((a, b) => a.k.localeCompare(b.k)).slice(-max).map(x => ({...x, p: prom(x.v)}));
+}
+function mesesPersonal() {
+  const h = parseISO(hoyISO()), out = [];
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(h.getFullYear(), h.getMonth() - i, 1), k = isoDate(d).slice(0, 7);
+    const hay = [...S.recs.values()].some(r => r.fecha && r.fecha.startsWith(k) && r.pct == null);
+    out.push({k, m: MESES[d.getMonth()], n: hay ? obs().filter(o => o.clase === 'personal' && o.fecha.startsWith(k)).length : null});
+  }
+  return out;
+}
+function frecuentes(campo, base = [], filtro = () => true) {
+  const m = new Map(); obs().filter(filtro).forEach(o => { const v = (o[campo] || '').trim(); if (v) { const k = norm(v); m.has(k) ? m.get(k).n++ : m.set(k, {v, n: 1}); } });
+  const l = [...m.values()].sort((a, b) => b.n - a.n).map(x => x.v); base.forEach(b => { if (!m.has(norm(b))) l.push(b); }); return l;
+}
+
+async function guardar(r) {
+  r.act = Date.now(); if (!r.creado) r.creado = r.act;
+  S.recs.set(r.id, r); invalidar(); render();
+  try { await DB.put('rec', [r]); } catch (e) { toast('No se pudo guardar: el celular está sin espacio', 5000); }
+}
+async function borrarObs(o) { S.recs.delete(o.id); invalidar(); await DB.del('rec', [o.id]); await DB.del('fotos', [...(o.fotos || []), ...(o.fotosCierre || [])]); render(); }
+
+/* ================= Fotos ================= */
+function reducir(file, max = 1200) {
+  return new Promise((res, rej) => {
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+      c.toBlob(b => b ? res({blob: b, w: c.width, h: c.height}) : rej(new Error('foto')), 'image/jpeg', .74);
+    };
+    im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('foto')); }; im.src = u;
+  });
+}
+async function agregarFotos(files) {
+  if (!F) return; leer(); const dest = F, campo = F.campoFotos;
+  for (const f of files) {
+    try { const r = await reducir(f), id = 'f' + uid(); await DB.put('fotos', [{id, ...r}]); dest[campo] = [...(dest[campo] || []), id]; dest.nuevas.push(id); }
+    catch (e) { toast('No se pudo guardar una de las fotos', 3500); }
+  }
+  if (F === dest) { DB.set('borrador', F.modo === 'obs' ? F : null); repintar(); }
+}
+async function verFotos() {
+  for (const im of $$('img[data-foto]')) {
+    const id = im.dataset.foto; im.removeAttribute('data-foto');
+    if (!S.urls.has(id)) { const f = await DB.get('fotos', id); if (!f) { im.alt = 'Foto no disponible'; continue; } S.urls.set(id, URL.createObjectURL(f.blob)); }
+    im.src = S.urls.get(id);
+  }
+}
+const htmlFotos = (ids, quitar) => (ids || []).length ? `<div class="fotos">${ids.map(id => `<div class="foto"><img data-foto="${esc(id)}" alt="Foto de evidencia">${quitar ? `<button data-act="foto-quitar" data-id="${esc(id)}" aria-label="Quitar foto">✕</button>` : ''}</div>`).join('')}</div>` : '';
+
+/* ================= Vistas ================= */
+function render() {
+  $('#vista').innerHTML = {inicio: vInicio, obs: vObs, insps: vInsps, insp: vInsp, kpi: vKpi, ajustes: vAjustes}[S.view]();
+  const act = S.view === 'insp' ? 'insps' : S.view;
+  $$('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === act));
+}
+const cab = (t, sub) => `<header class="top"><div><h1>${esc(t)}</h1><small>${esc(sub)}</small></div><span class="sem">${semTxt(hoyISO())}</span></header>`;
+function fila(o) {
+  const e = estado(o), quien = [o.resp, o.compromiso && o.compromiso !== o.fecha ? 'para el ' + fCorta(o.compromiso) : 'inmediato'].filter(Boolean).join(', ');
+  return `<button class="rec" data-act="ver" data-id="${esc(o.id)}">${ic(o.clase)}<span class="rec-main"><b>${esc(titulo(o))}</b>
+    <small>${fCorta(o.fecha)}${o.area ? ', ' + esc(o.area) : ''}${(o.fotos || []).length ? `, ${o.fotos.length} foto${o.fotos.length > 1 ? 's' : ''}` : ''}</small><small>${esc(quien)}${repetidas().has(o.id) ? ' <span class="rep">Se repite</span>' : ''}</small></span><span class="est ${e}">${EST[e]}</span></button>`;
+}
+const listaObs = (l, vacio) => l.length ? `<div class="lista">${l.map(fila).join('')}</div>` : `<div class="vacio">${vacio}</div>`;
+const porUrgencia = (a, b) => (a.compromiso || a.fecha).localeCompare(b.compromiso || b.fecha);
+
+function vInicio() {
+  const h = hoyISO(), ab = obs().filter(o => o.estado !== 'cerrado').sort(porUrgencia), ven = ab.filter(o => estado(o) === 'vencido').length;
+  const pend = insps().find(i => !i.listo), ult = semanasBpm(1)[0], meta = S.cfg.metaBpm / 100;
+  const avisar = obs().length > 5 && (!S.cfg.respaldo || dias(S.cfg.respaldo, h) > 14);
+  return `${cab(S.cfg.planta || 'Calidad BPM', fLarga(h))}
+  ${S.instalable ? '<button class="banner" data-act="instalar">Toca aquí para instalar la app en tu celular</button>' : ''}
+  ${S.nueva ? '<button class="banner" data-act="aplicar">Hay una versión nueva. Toca para actualizar ahora.</button>' : ''}
+  ${avisar ? `<button class="banner" data-act="respaldo">${S.cfg.respaldo ? `Tu última copia de seguridad fue hace ${dias(S.cfg.respaldo, h)} días` : 'Todavía no tienes una copia de seguridad'}. Toca para guardarla ahora.</button>` : ''}
+  <button class="principal" data-act="${pend ? 'insp-abrir' : 'insp-nueva'}" ${pend ? `data-id="${esc(pend.id)}"` : ''}>${ic('check')}<span><b>${pend ? 'Continuar inspección' : 'Nueva inspección BPM'}</b>${pend ? `${Object.keys(pend.resp).length} de ${ITEMS.length} ítems, del ${fCorta(pend.fecha)}` : `Checklist de ${ITEMS.length} ítems`}</span></button>
+  <div class="tiles">
+    <button class="tile ${ult ? ult.p >= meta ? 'bien' : 'mal' : ''}" data-act="nav" data-v="kpi"><span>Cumplimiento</span><b>${ult ? pct(ult.p) : '–'}</b><small>${ult ? `${ult.s}, meta ${S.cfg.metaBpm}%` : 'sin inspecciones'}</small></button>
+    <button class="tile" data-act="ir-obs" data-v="abiertas"><span>Abiertas</span><b>${ab.length}</b><small>por cerrar</small></button>
+    <button class="tile ${ven ? 'mal' : ''}" data-act="ir-obs" data-v="vencidas"><span>Vencidas</span><b>${ven}</b><small>pasó su fecha</small></button></div>
+  <h2 class="sec">Registrar observación</h2>
+  <div class="tipos">${Object.entries(TIPOS).filter(([k]) => !['registros', 'fifo'].includes(k)).map(([k, t]) => `<button class="tipo" data-act="nueva" data-t="${k}">${ic(k)}${t.n}</button>`).join('')}</div>
+  <button class="btn" style="margin-top:12px" data-act="informe">Generar informe PDF</button>
+  <h2 class="sec">Por resolver ${ab.length > 4 ? '<button data-act="ir-obs" data-v="abiertas">Ver todas</button>' : ''}</h2>
+  ${listaObs(ab.slice(0, 4), obs().length ? 'No hay observaciones abiertas.' : 'Aquí aparecerán las observaciones que falten cerrar.')}`;
+}
+
+function vObs() {
+  const q = norm(S.q), F1 = {abiertas: o => o.estado !== 'cerrado', vencidas: o => estado(o) === 'vencido', cerradas: o => o.estado === 'cerrado', todas: () => true};
+  const l = obs().filter(o => F1[S.filtro](o) && (!S.cat || o.cat === S.cat) && (!q || norm([titulo(o), o.area, o.resp, o.cat].join(' ')).includes(q)));
+  if (S.filtro !== 'todas' && S.filtro !== 'cerradas') l.sort(porUrgencia);
+  return `${cab('Observaciones', `${l.length} ${l.length === 1 ? 'resultado' : 'resultados'}`)}
+  <div class="chips">${Object.keys(F1).map(k => `<button class="chip ${S.filtro === k ? 'on' : ''}" data-act="filtro" data-v="${k}">${k[0].toUpperCase() + k.slice(1)} ${obs().filter(F1[k]).length}</button>`).join('')}</div>
+  <div class="dos" style="margin-bottom:12px"><select data-ch="cat" aria-label="Categoría"><option value="">Todas las categorías</option>${CATS.map(c => `<option ${S.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+  <input type="search" data-ch="q" value="${esc(S.q)}" placeholder="Buscar" aria-label="Buscar"></div>
+  ${listaObs(l.slice(0, S.max), 'No hay observaciones con este filtro.')}
+  ${l.length > S.max ? '<button class="btn" style="margin-top:10px" data-act="mas">Ver más</button>' : ''}`;
+}
+
+function vInsps() {
+  const l = insps();
+  return `${cab('Checklist', 'Inspecciones de BPM y PHS')}
+  <button class="principal" data-act="insp-nueva">${ic('check')}<span><b>Nueva inspección BPM</b>${ITEMS.length} ítems en 6 categorías</span></button>
+  <h2 class="sec">Inspecciones</h2>
+  ${l.length ? `<div class="lista">${l.slice(0, S.max).map(i => { const p = pctInsp(i), ok = p != null && p >= S.cfg.metaBpm / 100;
+    return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsDe(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(i.resp).length} de ${ITEMS.length}`}</small></span>
+    <span class="est ${!i.listo ? 'abierto' : ok ? 'cerrado' : 'vencido'}">${i.listo ? pct(p) : 'En curso'}</span></button>`; }).join('')}</div>` : '<div class="vacio">Todavía no hay inspecciones.</div>'}`;
+}
+
+function vInsp() {
+  const i = S.recs.get(S.insp); if (!i) { S.view = 'insps'; return vInsps(); }
+  const n = Object.keys(i.resp).length, p = pctInsp(i); let cat = '';
+  return `${cab(i.listo ? 'Inspección terminada' : 'Inspección BPM', fLarga(i.fecha))}
+  <div class="dos"><label class="campo"><span>Fecha</span><input type="date" data-ins="fecha" value="${i.fecha}" max="${hoyISO()}"></label>
+  <label class="campo"><span>Turno</span><select data-ins="turno">${['Día', 'Noche'].map(t => `<option ${i.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+  <div class="prog"><div class="prog-t"><span>${n} de ${ITEMS.length} ítems</span><span>${p == null ? '' : pct(p) + ' de cumplimiento'}</span></div><div class="barra"><i style="width:${n / ITEMS.length * 100}%"></i></div></div>
+  ${ITEMS.map(it => {
+    const r = i.resp[it.n], os = obsDe(i.id, it.n), t = it.cat !== cat ? `<h2 class="sec">${cat = it.cat}</h2>` : '', falta = S.falta && (!r || (r === 'nc' && !os.length));
+    return `${t}<div class="item ${falta ? 'falta' : ''}" id="it${it.n}"><p>${it.n}. ${esc(it.t)}</p>
+    <div class="resp">${[['c', 'Cumple'], ['nc', 'No cumple'], ['na', 'N/A']].map(([k, l]) => `<button class="${k} ${r === k ? 'on' : ''}" aria-pressed="${r === k}" data-act="resp" data-n="${it.n}" data-v="${k}">${l}</button>`).join('')}</div>
+    ${os.map(o => `<button class="mini" data-act="ver" data-id="${esc(o.id)}">${esc(titulo(o))} <span class="est ${estado(o)}">${EST[estado(o)]}</span></button>`).join('')}
+    ${r === 'nc' || r === 'c' ? `<button class="link" data-act="nueva-item" data-n="${it.n}">+ ${os.length ? 'Otra observación' : r === 'nc' ? 'Describir la observación' : 'Observación corregida en el momento'}</button>` : ''}</div>`;
+  }).join('')}
+  <div class="fila-btns">${i.listo ? `<button class="btn pri" data-act="insp-pdf" data-id="${esc(i.id)}">PDF del checklist</button>` : '<button class="btn pri" data-act="insp-fin">Terminar inspección</button>'}</div>
+  <div class="fila-btns"><button class="btn peligro" data-act="insp-borrar">Eliminar inspección</button></div>`;
+}
+
+/* Gráficos: las barras y la línea del Pareto comparten un solo eje (0 a 100%). */
+function gPareto(d) {
+  d = d.slice(0, 6); const W = 340, y0 = 150, H = 128, w = (W - 30) / d.length, x = i => 30 + w * i + w / 2, y = v => y0 - v * H;
+  return `<svg class="graf" viewBox="0 0 ${W} 186" role="img" aria-label="Diagrama de Pareto">${[0, .5, 1].map(v => `<line x1="28" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="#dde5e8"/><text x="24" y="${y(v) + 3.5}" font-size="10" text-anchor="end">${v * 100}%</text>`).join('')}
+  ${d.map((e, i) => { const bw = Math.min(30, w * .6), h = e.p * H, r = Math.min(4, h); return h ? `<path d="M${x(i) - bw / 2} ${y0}v${-(h - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${h - r}z" fill="#1f7f97"/>` : ''; }).join('')}
+  <polyline points="${d.map((e, i) => `${x(i)},${y(e.ac)}`).join(' ')}" fill="none" stroke="#c07a00" stroke-width="2"/>
+  ${d.map((e, i) => `<circle cx="${x(i)}" cy="${y(e.ac)}" r="4" fill="#c07a00" stroke="#fff" stroke-width="2"/>${(CORTO[e.k] || e.k.slice(0, 10) + '…').split('|').map((t, j) => `<text x="${x(i)}" y="${y0 + 14 + j * 11}" font-size="9.500" text-anchor="middle">${esc(t)}</text>`).join('')}
+  <rect x="${x(i) - w / 2}" y="10" width="${w}" height="170" fill="transparent" data-act="lee" data-g="lee-par" data-t="${esc(e.k)}: ${e.n} (${pct(e.p)}), acumulado ${pct(e.ac)}"/>`).join('')}</svg>`;
+}
+function gSemanas(d, meta) {
+  const W = 340, y0 = 130, lo = Math.min(.6, Math.floor(Math.min(...d.map(e => e.p)) * 10) / 10), H = 112, w = (W - 34) / d.length, x = i => 34 + w * i + w / 2, y = v => y0 - (v - lo) / (1 - lo) * H;
+  return `<svg class="graf" viewBox="0 0 ${W} 152" role="img" aria-label="Cumplimiento por semana">${[lo, (lo + 1) / 2, 1].map(v => `<line x1="30" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="#dde5e8"/><text x="26" y="${y(v) + 3.5}" font-size="10" text-anchor="end">${Math.round(v * 100)}%</text>`).join('')}
+  ${meta >= lo ? `<line x1="30" x2="${W}" y1="${y(meta)}" y2="${y(meta)}" stroke="#566870" stroke-width="1.500" stroke-dasharray="5 4"/>` : ''}
+  <polyline points="${d.map((e, i) => `${x(i)},${y(e.p)}`).join(' ')}" fill="none" stroke="#1f7f97" stroke-width="2"/>
+  ${d.map((e, i) => `<circle cx="${x(i)}" cy="${y(e.p)}" r="4.500" fill="#1f7f97" stroke="#fff" stroke-width="2"/><text x="${x(i)}" y="${y0 + 16}" font-size="10" text-anchor="middle">${e.s}</text>
+  ${i === d.length - 1 ? `<text class="val" x="${x(i)}" y="${y(e.p) - 10}" font-size="11.500" text-anchor="middle">${pct(e.p)}</text>` : ''}
+  <rect x="${x(i) - w / 2}" y="0" width="${w}" height="150" fill="transparent" data-act="lee" data-g="lee-sem" data-t="${e.s}, semana del ${fCorta(e.f)}: ${pct(e.p)}"/>`).join('')}</svg>`;
+}
+function gMeses(d, meta) {
+  const W = 340, y0 = 130, mx = Math.max(meta, ...d.map(e => e.n || 0), 4) * 1.15, w = W / d.length, x = i => w * i + w / 2, y = v => y0 - v / mx * 112;
+  return `<svg class="graf" viewBox="0 0 ${W} 150" role="img" aria-label="Observaciones del personal por mes"><line x1="0" x2="${W}" y1="${y0}" y2="${y0}" stroke="#b9c7cc"/>
+  ${d.map((e, i) => { const h = y0 - y(e.n || 0), r = Math.min(4, h); return `${h ? `<path d="M${x(i) - 16} ${y0}v${-(h - r)}q0 ${-r} ${r} ${-r}h${32 - 2 * r}q${r} 0 ${r} ${r}v${h - r}z" fill="#1f7f97"/>` : ''}<text class="val" x="${x(i)}" y="${y(e.n || 0) - 5}" font-size="11.500" text-anchor="middle">${e.n == null ? 's/d' : e.n}</text><text x="${x(i)}" y="${y0 + 15}" font-size="10.500" text-anchor="middle">${e.m.slice(0, 3)}</text>`; }).join('')}
+  <line x1="0" x2="${W}" y1="${y(meta)}" y2="${y(meta)}" stroke="#566870" stroke-width="1.500" stroke-dasharray="5 4"/></svg>`;
+}
+function vKpi() {
+  const b = hoyISO(), a = addDays(b, -S.sems * 7 + 1), ev = evaluar(a, b), os = entre(obs(), a, b), par = paretoDe(os, S.pareto), tot = par.reduce((s, e) => s + e.n, 0), sem = semanasBpm(8), mes = mesesPersonal();
+  const zonas = new Map(); os.filter(o => o.clase !== 'personal' && o.area).forEach(o => zonas.set(o.area, (zonas.get(o.area) || 0) + 1));
+  return `${cab('¿Estamos mejorando?', `${fCorta(a)} al ${fCorta(b)}, frente a ${fCorta(ev.pa)} al ${fCorta(ev.pb)}`)}
+  <div class="seg">${[[4, '4 semanas'], [13, '3 meses'], [26, '6 meses']].map(([n, t]) => `<button class="${S.sems === n ? 'on' : ''}" data-act="sems" data-v="${n}">${t}</button>`).join('')}</div>
+  <div class="ver ${ev.res}"><b>${ev.tit}</b><p>${ev.det}${ev.aviso ? ' ' + ev.aviso : ''}</p></div>
+  <div class="card"><h3>Indicadores</h3>${ev.filas.map(f => `<div class="ind"><strong>${f.label}</strong><span class="v">${fmtInd(f, f.v)}</span><small>antes ${fmtInd(f, f.u)}${f.k === 'cumpl' ? `, meta ${S.cfg.metaBpm}%` : ''}</small><em class="${f.r}">${cambio(f)}</em></div>`).join('')}</div>
+  <div class="card"><h3>Pareto de observaciones</h3><div class="seg" style="margin:8px 0"><button class="${S.pareto === 'bpm' ? 'on' : ''}" data-act="pareto" data-v="bpm">BPM y PHS</button><button class="${S.pareto === 'pers' ? 'on' : ''}" data-act="pareto" data-v="pers">Personal</button></div>
+  ${tot ? `<div class="ley"><span><i style="background:#1f7f97"></i>% individual</span><span><i class="l" style="background:#c07a00"></i>% acumulado</span></div>${gPareto(par)}<p class="lee" id="lee-par">${esc(par[0].k)}: ${par[0].n} de ${tot} (${pct(par[0].p)})</p>
+  <details><summary>Ver tabla</summary><table class="t"><tr><th>Categoría</th><th>N°</th><th>%</th><th>% acum.</th></tr>${par.map(e => `<tr><td>${esc(e.k)}</td><td>${e.n}</td><td>${pct(e.p)}</td><td>${pct(e.ac)}</td></tr>`).join('')}</table></details>` : '<p class="ayuda">Sin observaciones en este periodo.</p>'}</div>
+  <div class="card"><h3>Cumplimiento por semana</h3>${sem.length ? `<div class="ley"><span><i class="l" style="background:#566870"></i>Meta ${S.cfg.metaBpm}%</span></div>${gSemanas(sem, S.cfg.metaBpm / 100)}<p class="lee" id="lee-sem">Toca una semana para ver su valor</p>` : '<p class="ayuda">Aparecerá al terminar tu primera inspección.</p>'}</div>
+  <div class="card"><h3>BPM del personal por mes</h3><div class="ley"><span><i class="l" style="background:#566870"></i>Meta: máximo ${S.cfg.metaPers}</span><span>s/d: sin registros</span></div>${gMeses(mes, S.cfg.metaPers)}</div>
+  ${zonas.size ? `<div class="card"><h3>Áreas con más observaciones</h3><table class="t">${[...zonas].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([k, n]) => `<tr><td>${esc(k)}</td><td>${n}</td></tr>`).join('')}</table></div>` : ''}
+  <button class="btn pri" data-act="informe">Generar informe PDF</button>
+  <p class="ayuda">«Se repiten»: la misma persona con la misma incidencia, o el mismo tipo de problema en la misma área, dentro de 30 días. Los promedios por semana solo cuentan semanas con registros.</p>`;
+}
+
+function vAjustes() {
+  const c = S.cfg;
+  return `${cab('Ajustes', `Versión ${VERSION}, ${S.recs.size} registros`)}
+  <div class="card"><h3>Datos del informe</h3>
+    <label class="campo"><span>Planta</span><input id="c-planta" value="${esc(c.planta)}"></label>
+    <label class="campo"><span>Responsable de la inspección</span><input id="c-inspector" value="${esc(c.inspector)}" autocapitalize="words"></label>
+    <label class="campo"><span>Jefe o supervisor de Calidad (opcional)</span><input id="c-jefe" value="${esc(c.jefe)}" autocapitalize="words"></label></div>
+  <div class="card"><h3>Metas</h3><div class="dos" style="margin-top:8px"><label class="campo"><span>Cumplimiento BPM (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
+    <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div></div>
+  <div class="card"><h3>Áreas de la planta</h3><p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7">${esc(c.areas.join('\n'))}</textarea></div>
+  <button class="btn pri" data-act="cfg-guardar">Guardar ajustes</button>
+  <div class="card"><h3>Copia de seguridad</h3><p class="ayuda">Los datos y las fotos viven solo en este celular. Guarda una copia cada semana en Drive o en tu correo. ${c.respaldo ? 'Última copia: ' + fNum(c.respaldo) + '.' : ''}</p>
+    <button class="btn" data-act="respaldo">Guardar copia de seguridad</button>
+    <button class="btn" style="margin-top:10px" data-act="restaurar">Cargar una copia o el historial</button></div>
+  <div class="card"><h3>Llevar a Excel</h3><p class="ayuda">Mismas columnas que tus hojas «Observaciones» y «BPM del personal».</p>
+    <div class="fila-btns"><button class="btn" data-act="csv" data-v="obs">Observaciones</button><button class="btn" data-act="csv" data-v="pers">Personal</button></div></div>
+  ${NAT && NAT.buscarVersion ? `<button class="btn" style="margin-bottom:10px" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}
+  <button class="btn peligro" data-act="borrar-todo">Borrar todos los datos</button>`;
+}
+
+/* ================= Ventana inferior ================= */
+let F = null;   // formulario abierto
+function abrirHoja(html) {
+  const h = $('#hoja'); h.innerHTML = `<div class="hoja-cont" role="dialog" aria-modal="true">${html}</div>`;
+  if (h.hidden) { h.hidden = false; history.pushState({hoja: 1}, ''); document.body.style.overflow = 'hidden'; }
+  verFotos();
+}
+function ocultarHoja() {
+  const h = $('#hoja'); h.hidden = true; h.innerHTML = ''; document.body.style.overflow = '';
+  if (F && F.nuevas && F.nuevas.length && !F.guardado) DB.del('fotos', F.nuevas);
+  if (F && F.modo === 'obs') DB.set('borrador', null);
+  F = null; if (voz) voz.abort();
+}
+const cerrarHoja = () => { if (history.state && history.state.hoja) history.back(); else ocultarHoja(); };
+addEventListener('popstate', () => { if (!$('#hoja').hidden) ocultarHoja(); else if (S.view === 'insp') { S.view = 'insps'; render(); scrollTo(0, 0); } });
+$('#hoja').addEventListener('click', e => { if (e.target.id === 'hoja' && !(F && F.modo)) cerrarHoja(); });
+const cabHoja = t => `<div class="hoja-cab"><h2>${esc(t)}</h2><button class="cerrar" data-act="cerrar" aria-label="Cerrar">✕</button></div>`;
+const leer = () => { if (F) $$('#hoja [data-f]').forEach(e => { F[e.dataset.f] = e.value; }); };
+const errorForm = m => { const e = $('#f-error'); if (e) { e.textContent = m; e.scrollIntoView({block: 'center'}); } };
+function repintar() { const c = $('#hoja .hoja-cont'), y = c ? c.scrollTop : 0; if (F.modo === 'obs') pintarObs(); else if (F.modo === 'cierre') pintarCierre(); const d = $('#hoja .hoja-cont'); if (d) d.scrollTop = y; }
+
+/* ================= Formulario de observación ================= */
+function nuevaObs(clase, extra = {}) {
+  const h = hoyISO(), p = clase === 'personal';
+  F = {modo: 'obs', id: uid(), nuevo: true, clase, cat: TIPOS[clase].cat, fecha: h, area: p ? 'Producción' : '', turno: 'Día', persona: '', incidencia: p ? INCID[0] : '', desc: '', resp: p ? S.cfg.inspector : '',
+    compromiso: p ? h : addDays(h, 7), estado: p ? 'cerrado' : 'abierto', accion: '', fotos: [], nuevas: [], campoFotos: 'fotos', ...extra};
+  pintarObs();
+}
+const botonesFoto = '<div class="fila-btns" style="margin-top:4px"><button class="btn" data-act="camara">Tomar foto</button><button class="btn" data-act="galeria">Elegir de galería</button></div>';
+const chips = (campo, l, sel) => `<div class="chips">${l.map(v => `<button class="chip ${norm(sel) === norm(v) && v ? 'on' : ''}" data-act="poner" data-f="" data-c="${campo}" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>`.replace(/ data-f=""/g, '');
+function pintarObs() {
+  const p = F.clase === 'personal', plazo = F.compromiso === F.fecha ? 0 : dias(F.fecha, F.compromiso || F.fecha);
+  const areas = p ? AREAS_P : S.cfg.areas, otra = F.otraArea || (F.area && !areas.includes(F.area));
+  abrirHoja(`${cabHoja(F.nuevo ? TIPOS[F.clase].t : 'Editar observación')}
+  ${F.item ? `<p class="ayuda">Ítem ${F.item}: ${esc(ITEMS[F.item - 1].t)}</p>` : ''}
+  ${p ? `<label class="campo"><span>Persona</span><input data-f="persona" value="${esc(F.persona)}" placeholder="Nombre y apellido" autocapitalize="words" autocomplete="off"></label><div id="sug">${sugPersonas()}</div>
+    <span class="etq">Incidencia</span><div class="chips wrap">${INCID.map(v => `<button class="chip ${F.incidencia === v ? 'on' : ''}" data-act="poner" data-c="incidencia" data-v="${esc(v)}">${v}</button>`).join('')}</div>` : ''}
+  <label class="campo"><span>${p ? 'Detalle (opcional)' : '¿Qué observaste?'}</span><textarea data-f="desc" autocapitalize="sentences">${esc(F.desc)}</textarea></label>
+  ${!p && !F.desc.trim() ? `<div class="chips">${TIPOS[F.clase].fr.map(v => `<button class="chip" data-act="frase" data-v="${esc(v)}">${esc(v.trim())}…</button>`).join('')}</div>` : ''}
+  ${NAT || window.SpeechRecognition || window.webkitSpeechRecognition ? '<button class="btn" data-act="dictar" id="b-voz">Dictar con la voz</button>' : ''}
+  <span class="etq" style="margin-top:14px">Fotos</span>${htmlFotos(F.fotos, true)}${F.campoFotos === 'fotos' ? botonesFoto : ''}
+  <label class="campo"><span>Área</span><select data-area><option value="">${p ? 'Elegir' : 'Sin área específica'}</option>${areas.filter(a => a !== 'Otra').map(a => `<option ${!otra && F.area === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}<option value="*" ${otra ? 'selected' : ''}>Otra…</option></select></label>
+  ${otra ? `<input data-f="area" value="${esc(F.area)}" placeholder="Escribe el área" aria-label="Escribe el área">` : ''}
+  <div class="dos" style="margin-top:14px"><label class="campo"><span>Fecha</span><input type="date" data-f="fecha" data-re="1" value="${F.fecha}" max="${hoyISO()}"></label>
+  ${p ? `<label class="campo"><span>Turno</span><select data-f="turno">${['Día', 'Noche'].map(t => `<option ${F.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>` : `<label class="campo"><span>Responsable</span><input data-f="resp" value="${esc(F.resp)}" placeholder="¿Quién corrige?" autocapitalize="words" autocomplete="off"></label>`}</div>
+  ${!p ? `<div style="margin-top:8px">${chips('resp', frecuentes('resp', [], o => o.clase !== 'personal' && !/\n/.test(o.resp || '')).slice(0, 6), F.resp)}</div>` : ''}
+  <span class="etq" style="margin-top:10px">Plazo para corregir</span><div class="chips">${[[0, 'Inmediato'], [3, '3 días'], [7, '7 días'], [15, '15 días']].map(([n, t]) => `<button class="chip ${plazo === n ? 'on' : ''}" data-act="plazo" data-v="${n}">${t}</button>`).join('')}</div>
+  <label class="campo" style="margin-top:4px"><span>Fecha de compromiso</span><input type="date" data-f="compromiso" data-re="1" value="${F.compromiso}" min="${F.fecha}"></label>
+  ${F.nuevo ? `<label class="check"><input type="checkbox" data-cerrado ${F.estado === 'cerrado' ? 'checked' : ''}>Ya se corrigió en el momento</label>` : ''}
+  <p class="error" id="f-error"></p><button class="btn pri" data-act="obs-guardar">Guardar observación</button>`);
+}
+const sugPersonas = () => { const q = norm(F.persona), l = frecuentes('persona').filter(v => !q || (norm(v).includes(q) && norm(v) !== q)).slice(0, 8); return l.length ? chips('persona', l, F.persona) : ''; };
+async function guardarObs() {
+  leer(); const p = F.clase === 'personal', h = hoyISO();
+  if (p && !F.persona.trim()) return errorForm('Escribe el nombre de la persona.');
+  if (!p && F.desc.trim().length < 4) return errorForm('Describe qué observaste.');
+  if (!F.fecha || F.fecha > h) return errorForm('Revisa la fecha.');
+  if (!F.compromiso || F.compromiso < F.fecha) F.compromiso = F.fecha;
+  const base = S.recs.get(F.id) || {}, r = {...base, id: F.id, tipo: 'obs', clase: F.clase, cat: F.cat, fecha: F.fecha, area: (F.area || '').trim(), desc: F.desc.trim(), resp: F.resp.trim(), compromiso: F.compromiso, estado: F.estado, accion: F.accion || '', fotos: F.fotos};
+  if (p) Object.assign(r, {persona: F.persona.trim(), incidencia: F.incidencia, turno: F.turno});
+  if (F.insp) Object.assign(r, {insp: F.insp, item: F.item});
+  if (F.nuevo && r.estado === 'cerrado') { r.cierre = r.fecha; if (!r.accion) r.accion = 'Corregido en el momento'; }
+  const quitadas = (base.fotos || []).filter(f => !r.fotos.includes(f)); F.guardado = true;
+  cerrarHoja(); await guardar(r); DB.del('fotos', quitadas); toast(p || r.estado === 'cerrado' ? 'Guardada como cerrada' : 'Observación guardada');
+}
+
+function verObs(o) {
+  F = null; const e = estado(o), D = (k, v) => v ? `<div class="dato"><span>${k}</span><b>${esc(v)}</b></div>` : '';
+  abrirHoja(`${cabHoja(o.clase === 'personal' ? o.incidencia : TIPOS[o.clase].t)}
+  <span class="est ${e}">${EST[e]}</span>${repetidas().has(o.id) ? ' <span class="est vencido">Se repite en 30 días</span>' : ''}
+  <p style="font-size:18px;font-weight:600;white-space:pre-line">${esc(titulo(o))}</p>${htmlFotos(o.fotos)}
+  <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}</div>
+  ${(o.fotosCierre || []).length ? `<span class="etq">Después de corregir</span>${htmlFotos(o.fotosCierre)}` : ''}
+  ${o.estado !== 'cerrado' ? `<button class="btn pri" data-act="cierre" data-id="${esc(o.id)}">Cerrar observación</button>` : `<button class="btn" data-act="reabrir" data-id="${esc(o.id)}">Volver a abrir</button>`}
+  <div class="fila-btns"><button class="btn" data-act="compartir" data-id="${esc(o.id)}">Compartir</button><button class="btn" data-act="editar" data-id="${esc(o.id)}">Editar</button></div>
+  <div class="fila-btns"><button class="btn peligro" data-act="obs-borrar" data-id="${esc(o.id)}">Eliminar</button></div>`);
+}
+function pintarCierre() {
+  const o = S.recs.get(F.id);
+  abrirHoja(`${cabHoja('Cerrar observación')}<p>${esc(titulo(o))}</p>
+  <label class="campo"><span>¿Qué se hizo para corregirlo?</span><textarea data-f="accion">${esc(F.accion)}</textarea></label>
+  <label class="campo"><span>Fecha de cierre</span><input type="date" data-f="cierre" value="${F.cierre}" min="${o.fecha}" max="${hoyISO()}"></label>
+  <span class="etq">Foto de cómo quedó</span>${htmlFotos(F.fotosCierre, true)}${botonesFoto}
+  <p class="error" id="f-error"></p><button class="btn pri" data-act="cierre-ok">Marcar como cerrada</button>`);
+}
+
+let voz = null;
+function vozNativa(t) { const a = $('#hoja [data-f=desc]'); if (a && t) { const v = a.value.trimEnd(); a.value = v ? v + ' ' + t : t[0].toUpperCase() + t.slice(1); leer(); } }
+function dictar() {
+  if (NAT) { leer(); DB.set('borrador', F); return NAT.dictar(); }
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition; if (voz) { voz.stop(); return; }
+  voz = new R(); voz.lang = 'es-PE'; const b = $('#b-voz'); if (b) b.textContent = 'Escuchando… toca para terminar';
+  voz.onresult = e => vozNativa(e.results[0][0].transcript);
+  voz.onerror = e => { if (e.error !== 'aborted') toast(e.error === 'not-allowed' ? 'Falta el permiso del micrófono' : 'No se entendió. La voz necesita internet.', 3500); };
+  voz.onend = () => { voz = null; const c = $('#b-voz'); if (c) c.textContent = 'Dictar con la voz'; };
+  voz.start();
+}
+
+/* ================= Informe PDF ================= */
+const AZ = '#0f5566', GR = '#566870', LN = '#d9e1e4', COL = {abierto: '#8a5a00', vencido: '#b3261e', cerrado: '#1b7a43'};
+const M = 36;
+function rangoInf(k) {
+  const h = hoyISO(), l = lunes(h), d = parseISO(h);
+  return {sem: [l, addDays(l, 6)], sem1: [addDays(l, -7), addDays(l, -1)], mes: [h.slice(0, 8) + '01', isoDate(new Date(d.getFullYear(), d.getMonth() + 1, 0))],
+    mes1: [isoDate(new Date(d.getFullYear(), d.getMonth() - 1, 1)), isoDate(new Date(d.getFullYear(), d.getMonth(), 0))]}[k];
+}
+function abrirInforme() {
+  if (!F || F.modo !== 'inf') { const r = rangoInf('sem'); F = {modo: 'inf', k: 'sem', a: r[0], b: r[1], kpi: true, fotos: true, pers: true, ant: true, ocultar: false}; }
+  const n = entre(obs(), F.a, F.b).length;
+  abrirHoja(`${cabHoja('Informe PDF')}<div class="chips wrap">${[['sem', 'Esta semana'], ['sem1', 'Semana pasada'], ['mes', 'Este mes'], ['mes1', 'Mes pasado']].map(([k, t]) => `<button class="chip ${F.k === k ? 'on' : ''}" data-act="inf-rango" data-v="${k}">${t}</button>`).join('')}</div>
+  <div class="dos" style="margin-top:8px"><label class="campo"><span>Desde</span><input type="date" data-inf="a" value="${F.a}"></label><label class="campo"><span>Hasta</span><input type="date" data-inf="b" value="${F.b}"></label></div>
+  <p class="ayuda" style="margin-top:10px">${n} ${n === 1 ? 'observación registrada' : 'observaciones registradas'} en estas fechas.</p>
+  ${[['kpi', 'Indicadores y Pareto'], ['fotos', 'Fotos de evidencia'], ['pers', 'Observaciones del personal'], ['ant', 'Pendientes de fechas anteriores'], ['ocultar', 'Ocultar los nombres del personal']].map(([k, t]) => `<label class="check"><input type="checkbox" data-inf="${k}" ${F[k] ? 'checked' : ''}>${t}</label>`).join('')}
+  <p class="error" id="f-error"></p><button class="btn pri" data-act="inf-crear" id="b-inf">Generar PDF</button>`);
+}
+function encabezado(d, tit, sub) {
+  d.caja(0, 0, d.W, 74, AZ); d.texto(M, 34, tit, {tam: 17, neg: true, color: '#ffffff'}); d.texto(M, 54, sub, {tam: 10, color: '#ffffff'});
+  d.texto(d.W - M, 34, S.cfg.planta || '', {tam: 11, neg: true, color: '#ffffff', al: 'd'}); d.texto(d.W - M, 54, 'Emitido: ' + fNum(hoyISO()), {tam: 9, color: '#ffffff', al: 'd'});
+}
+function pies(d) { d.pags.forEach((p, i) => { d.p = p; d.linea(M, d.H - 34, d.W - M, d.H - 34, LN); d.texto(M, d.H - 22, d.titulo, {tam: 7.5, color: GR}); d.texto(d.W - M, d.H - 22, `Página ${i + 1} de ${d.pags.length}`, {tam: 7.5, color: GR, al: 'd'}); }); }
+const FIN = 795;
+/* Tabla con filas de alto variable; repite el encabezado en cada página. cols: [título, ancho, alineación] */
+function tabla(d, y, cols, filas) {
+  const T = 8, L = 10.2, cabeza = () => { let x = M; d.caja(M, y, d.W - 2 * M, 18, '#e4eef1'); cols.forEach(c => { const a = c[2] || 'i'; d.texto(a === 'i' ? x + 4 : x + c[1] / 2, y + 12, c[0], {tam: 7.8, neg: true, color: AZ, al: a}); x += c[1]; }); y += 18; };
+  if (y + 60 > FIN) { d.nueva(); y = 44; } cabeza();
+  for (const f of filas) {
+    if (f.grupo) { if (y + 40 > FIN) { d.nueva(); y = 44; cabeza(); } d.caja(M, y, d.W - 2 * M, 16, '#f2f5f6'); d.texto(M + 4, y + 11, f.grupo, {tam: 8.2, neg: true}); y += 16; continue; }
+    let cel = f.map((v, i) => { const o = v && typeof v === 'object' ? v : {t: v}; return {...o, l: d.lineas(o.t, T, o.neg, cols[i][1] - 8)}; });
+    while (cel) {
+      const tot = Math.max(...cel.map(c => c.l.length));
+      if (y + Math.min(tot, 4) * L + 7 > FIN) { d.nueva(); y = 44; cabeza(); }
+      const caben = Math.max(1, Math.floor((FIN - y - 7) / L)), n = Math.min(tot, caben); let x = M;
+      cel.forEach((c, i) => { const a = cols[i][2] || 'i'; c.l.slice(0, n).forEach((t, j) => d.texto(a === 'i' ? x + 4 : x + cols[i][1] / 2, y + 11 + j * L, t, {tam: T, neg: c.neg, color: c.color, al: a})); x += cols[i][1]; });
+      y += n * L + 7; d.linea(M, y, d.W - M, y, LN);
+      cel = tot > n ? cel.map(c => ({...c, l: c.l.slice(n)})) : null;
+    }
+  }
+  return y;
+}
+function seccion(d, y, t, alto = 70) { if (y + alto > FIN) { d.nueva(); y = 30; } d.texto(M, y + 22, t, {tam: 12.5, neg: true, color: AZ}); return y + 31; }
+function firmas(d, y) {
+  if (y + 82 > FIN) { d.nueva(); y = 40; } y += 58;
+  [[M + 20, 'Responsable de la inspección', S.cfg.inspector], [d.W - M - 210, 'Jefe / Supervisor de Calidad', S.cfg.jefe]].forEach(([x, t, n]) => { d.linea(x, y, x + 190, y, '#14242a', .8); d.texto(x + 95, y + 12, n || t, {tam: 9, neg: true, al: 'c'}); if (n) d.texto(x + 95, y + 23, t, {tam: 8, color: GR, al: 'c'}); });
+}
+async function informe(op) {
+  const {a, b} = op, corte = b < hoyISO() ? b : hoyISO(), una = dias(a, b) === 6 && lunes(a) === a, per = `${una ? semTxt(a) + ', del ' : 'Del '}${fNum(a)} al ${fNum(b)}`;
+  const d = new PDF(`Informe de observaciones de calidad - ${per}`), os = entre(obs(), a, b).filter(o => op.pers || o.clase !== 'personal').reverse();
+  const gen = os.filter(o => o.clase !== 'personal'), per2 = os.filter(o => o.clase === 'personal');
+  const ant = op.ant ? obs().filter(o => o.fecha < a && o.estado !== 'cerrado' && (op.pers || o.clase !== 'personal')).reverse() : [];
+  const num = new Map([...gen, ...per2, ...ant].map((o, i) => [o.id, i + 1])), ev = evaluar(a, b), ab = os.filter(o => o.estado !== 'cerrado'), meta = S.cfg.metaBpm / 100;
+  encabezado(d, 'Informe de observaciones de calidad', per + (S.cfg.inspector ? `. Responsable: ${S.cfg.inspector}` : '')); let y = 92;
+  const c = ev.act.cumpl, tw = (d.W - 2 * M - 24) / 4;
+  [['Cumplimiento BPM', c == null ? 's/d' : pct(c), c == null ? 'sin inspecciones' : `${c >= meta ? 'Cumple' : 'No cumple'} la meta (${S.cfg.metaBpm}%)`, c == null ? '' : c >= meta ? COL.cerrado : COL.vencido],
+    ['Observaciones', os.length, `${gen.length} de planta, ${per2.length} del personal`, ''], ['Cerradas', os.length - ab.length, os.length ? pct((os.length - ab.length) / os.length) + ' del periodo' : '', COL.cerrado],
+    ['Por cerrar', ab.length + ant.length, op.ant ? `${ant.length} de fechas anteriores` : 'del periodo', ab.length + ant.length ? COL.vencido : '']].forEach(([t, v, s, col], i) => {
+    const x = M + i * (tw + 8); d.caja(x, y, tw, 58, '#ffffff', LN); d.texto(x + 8, y + 14, t, {tam: 8.5, color: GR}); d.texto(x + 8, y + 36, String(v), {tam: 18, neg: true, color: col || '#14242a'}); d.texto(x + 8, y + 50, s, {tam: 7.4, color: GR}); });
+  y += 62;
+  if (op.kpi) {
+    y = seccion(d, y, `¿Estamos mejorando? ${ev.tit}`, 170);
+    d.texto(M, y + 3, `Comparado con el periodo anterior (${fNum(ev.pa)} al ${fNum(ev.pb)}). ${ev.det}`, {tam: 8.5, color: GR}); y += 11;
+    if (ev.aviso) { d.texto(M, y + 3, ev.aviso, {tam: 8, color: COL.abierto}); y += 11; }
+    y = tabla(d, y, [['Indicador', 243], ['Anterior', 80, 'c'], ['Actual', 80, 'c'], ['Resultado', 120.28, 'c']], ev.filas.map(f => [f.label, fmtInd(f, f.u), {t: fmtInd(f, f.v), neg: true}, {t: f.r === 'sd' ? 'Sin comparación' : f.r === 'igual' ? 'Sin cambio' : f.r === 'mejora' ? 'Mejora' : 'Empeora', neg: true, color: f.r === 'mejora' ? COL.cerrado : f.r === 'empeora' ? COL.vencido : GR}]));
+    const barras = (t, par) => {
+      if (!par.some(e => e.n)) return; y = seccion(d, y, t, 60 + par.length * 15); const W0 = 190;
+      d.texto(M + 178, y, 'N°', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M - 45, y, '%', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M, y, '% acum.', {tam: 7.8, neg: true, color: GR, al: 'd'}); y += 5;
+      const mx = par[0].p; par.forEach(e => { d.texto(M, y + 9, e.k, {tam: 8.3}); d.texto(M + 178, y + 9, String(e.n), {tam: 8.3, neg: true, al: 'd'}); if (e.n) d.caja(M + W0, y + 2, e.p / mx * (d.W - 2 * M - W0 - 95), 9, '#1f7f97'); d.texto(d.W - M - 45, y + 9, pct(e.p), {tam: 8.3, al: 'd'}); d.texto(d.W - M, y + 9, pct(e.ac), {tam: 8.3, al: 'd'}); y += 15; });
+    };
+    barras('Pareto de BPM y PHS', paretoDe(os, 'bpm')); if (op.pers) barras('Pareto del personal', paretoDe(os, 'pers'));
+    const sem = semanasBpm(12, corte);
+    if (sem.length > 1) {
+      y = seccion(d, y, 'Cumplimiento del checklist por semana', 140); const H = 78, y0 = y + H + 6, w = (d.W - 2 * M - 70) / sem.length;
+      sem.forEach((e, i) => { const x = M + i * w + w / 2, bw = Math.min(32, w * .8), h = e.p * H; d.caja(x - bw / 2, y0 - h, bw, h, '#1f7f97'); d.texto(x, y0 - 6, pct(e.p), {tam: 7.4, neg: true, al: 'c', color: '#ffffff'}); d.texto(x, y0 + 10, e.s, {tam: 7.8, color: GR, al: 'c'}); });
+      d.linea(M, y0, d.W - M - 70, y0, '#9fb0b6'); d.linea(M, y0 - meta * H, d.W - M - 66, y0 - meta * H, '#14242a', .9, true); d.texto(d.W - M, y0 - meta * H + 3, `Meta ${S.cfg.metaBpm}%`, {tam: 8, neg: true, al: 'd'}); y = y0 + 14;
+    }
+  }
+  const cols = [['N°', 24, 'c'], ['Fecha', 50], ['Categoría y área', 98], ['Observación', 189], ['Responsable', 58], ['Compromiso', 54], ['Estado', 50.28]];
+  const fil = o => { const e = estado(o); return [num.get(o.id), `${fNum(o.fecha)}\n${semTxt(o.fecha)}`, o.cat + (o.area ? '\n' + o.area : ''), titulo(o, op.ocultar) + (o.accion ? `\nAcción: ${o.accion}` : ''), o.resp || '-', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso), {t: EST[e] + (e === 'cerrado' && o.cierre && o.cierre !== o.fecha ? '\n' + fNum(o.cierre) : ''), neg: true, color: COL[e]}]; };
+  y = seccion(d, y, 'Observaciones del periodo');
+  if (gen.length) y = tabla(d, y, cols, gen.map(fil)); else { d.texto(M, y + 6, 'No se registraron observaciones de planta en este periodo.', {tam: 9, color: GR}); y += 12; }
+  if (per2.length) { y = seccion(d, y, 'Observaciones del personal'); y = tabla(d, y, cols, per2.map(fil)); }
+  if (ant.length) { y = seccion(d, y, 'Pendientes de fechas anteriores'); y = tabla(d, y, cols, ant.map(fil)); }
+  if (op.fotos) {
+    const fs = [...gen, ...per2, ...ant].flatMap(o => [...(o.fotos || []).map(f => [o, f, 'Hallazgo']), ...(o.fotosCierre || []).map(f => [o, f, 'Después de corregir'])]);
+    if (fs.length) {
+      y = seccion(d, y, 'Evidencia fotográfica', 250); const w = (d.W - 2 * M - 14) / 2, h = 178; let col = 0;
+      for (const [o, id, q] of fs) {
+        const f = await DB.get('fotos', id); if (!f) continue;
+        if (!col && y + h + 34 > FIN) { d.nueva(); y = 44; }
+        const x = M + col * (w + 14), k = Math.min(w / f.w, h / f.h), iw = f.w * k, ih = f.h * k;
+        d.caja(x, y, w, h, '#f2f5f6'); d.imagen(new Uint8Array(await f.blob.arrayBuffer()), f.w, f.h, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih);
+        d.texto(x, y + h + 11, `Obs. ${num.get(o.id)}: ${q}`, {tam: 8.5, neg: true}); d.texto(x, y + h + 21, d.lineas(`${o.area ? o.area + '. ' : ''}${titulo(o, op.ocultar)}`, 7.8, false, w)[0], {tam: 7.8, color: GR});
+        if (col) y += h + 32; col = 1 - col;
+      }
+      if (col) y += h + 32;
+    }
+  }
+  firmas(d, y); pies(d);
+  return {blob: d.blob(), nombre: `Informe de calidad ${una ? semTxt(a) + ' ' + a.slice(0, 4) : a + ' a ' + b}.pdf`};
+}
+function pdfInsp(i) {
+  const d = new PDF(`Checklist de BPM y PHS - ${fNum(i.fecha)}`), v = Object.values(i.resp), n = k => v.filter(x => x === k).length, p = pctInsp(i), meta = S.cfg.metaBpm / 100, filas = []; let cat = '';
+  encabezado(d, 'Checklist de BPM y PHS', `${semTxt(i.fecha)}, ${fNum(i.fecha)}. Turno: ${i.turno}. Responsable: ${i.autor || S.cfg.inspector || '-'}`);
+  ITEMS.forEach(it => {
+    if (it.cat !== cat) filas.push({grupo: cat = it.cat}); const r = i.resp[it.n], os = obsDe(i.id, it.n).reverse(), X = k => ({t: r === k ? 'X' : '', neg: true, color: k === 'nc' ? COL.vencido : '#14242a'});
+    filas.push([it.n, it.t, X('c'), X('nc'), X('na'), os.map(o => titulo(o) + (o.estado === 'cerrado' ? ' (corregido)' : '')).join('\n'), os.map(o => [o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)].filter(Boolean).join(', ')).join('\n')]);
+  });
+  let y = tabla(d, 88, [['N°', 22, 'c'], ['Ítem a verificar', 172], ['Cumple', 38, 'c'], ['No cumple', 46, 'c'], ['N/A', 26, 'c'], ['Observaciones', 141], ['Resp. y fecha', 78.28]], filas);
+  y = seccion(d, y, 'Cálculo del resultado', 170);
+  y = tabla(d, y, [['Concepto', 260], ['Resultado', 263.28]], [['Ítems que cumplen', n('c')], ['Ítems que no cumplen', n('nc')], ['Ítems que no aplican (no cuentan)', n('na')], ['Cumplimiento', {t: pct(p), neg: true}], ['Meta', S.cfg.metaBpm + '%'], ['Resultado', {t: p != null && p >= meta ? 'CUMPLE LA META' : 'NO CUMPLE LA META', neg: true, color: p != null && p >= meta ? COL.cerrado : COL.vencido}]]);
+  firmas(d, y); pies(d); return {blob: d.blob(), nombre: `Checklist BPM ${semTxt(i.fecha)} ${i.fecha}.pdf`};
+}
+/* Dos pasos (crear y luego compartir) porque el celular exige un toque justo antes de compartir. */
+let listo = null;
+function hojaListo(r) {
+  F = null; listo = r; const f = new File([r.blob], r.nombre, {type: r.blob.type}), puede = NAT || navigator.canShare && navigator.canShare({files: [f]});
+  abrirHoja(`${cabHoja('Tu archivo está listo')}<p><b>${esc(r.nombre)}</b><br><span class="ayuda">${r.blob.size > 1048576 ? (r.blob.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(r.blob.size / 1024)) + ' KB'}</span></p>
+  ${puede ? '<button class="btn pri" data-act="arch-compartir">Compartir por WhatsApp o correo</button>' : ''}<button class="btn ${puede ? '' : 'pri'}" style="margin-top:10px" data-act="arch-bajar">Guardar en el celular</button>${NAT && /\.pdf$/.test(r.nombre) ? '<button class="btn" style="margin-top:10px" data-act="arch-ver">Ver el PDF</button>' : ''}`);
+}
+/* En el APK los archivos se pasan a Android por trozos. */
+async function aNativo(archivos) {
+  NAT.iniciar();
+  for (const [nombre, blob] of archivos) {
+    if (!NAT.archivo(nombre)) return false;
+    for (let i = 0; i < blob.size; i += 786432) if (!NAT.trozo((await aB64(blob.slice(i, i + 786432))).split(',')[1])) return false;
+  }
+  return true;
+}
+const sinEspacio = () => toast('No se pudo preparar el archivo. Revisa el espacio del celular.', 4000);
+/* Botón «atrás» del celular: cierra la ventana o la inspección, luego vuelve a Inicio y al final sale. */
+function atrasNativo() { if (!$('#hoja').hidden) { cerrarHoja(); return true; } if (S.view === 'insp') { history.back(); return true; } if (S.view !== 'inicio') { irA('inicio'); return true; } return false; }
+/* Actualización del APK: se descarga sola; nunca interrumpe una ventana abierta ni una inspección. */
+const libreNativo = () => $('#hoja').hidden && S.view !== 'insp';
+function nuevaNativa() { S.nueva = true; if (libreNativo()) render(); }
+window.libreNativo = libreNativo;
+function bajar(r) { const a = document.createElement('a'); a.href = URL.createObjectURL(r.blob); a.download = r.nombre; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
+const hechaCopia = r => { if (r.copia) { S.cfg.respaldo = hoyISO(); guardarCfg(); render(); } };
+
+/* ================= Respaldo y Excel ================= */
+const aB64 = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(b); });
+async function respaldo() {
+  toast('Preparando la copia…'); const fotos = [];
+  for (const f of await DB.all('fotos')) fotos.push({id: f.id, w: f.w, h: f.h, data: await aB64(f.blob)});
+  hojaListo({blob: new Blob([JSON.stringify({app: 'calidad-bpm', version: VERSION, cfg: S.cfg, registros: [...S.recs.values()], fotos})], {type: 'application/json'}), nombre: `Copia Calidad BPM ${hoyISO()}.json`, copia: true});
+}
+async function restaurar(file) {
+  try {
+    const j = JSON.parse(await file.text()); if (j.app !== 'calidad-bpm' || !Array.isArray(j.registros)) throw new Error('formato');
+    const esF = f => /^\d{4}-\d\d-\d\d$/.test(f || ''), regs = j.registros.filter(r => r && r.id && esF(r.fecha) && (r.tipo === 'insp' || (r.tipo === 'obs' && TIPOS[r.clase]))), n = [];
+    for (const r of regs) { const c = S.recs.get(r.id); if (!c || (r.act || 0) > (c.act || 0)) n.push(r); }
+    const fotos = []; for (const f of j.fotos || []) if (/^data:image\/jpeg;base64,/.test(f.data)) fotos.push({id: f.id, w: f.w, h: f.h, blob: await (await fetch(f.data)).blob()});
+    await DB.put('fotos', fotos); await DB.put('rec', n); n.forEach(r => S.recs.set(r.id, r));
+    for (const k in CFG0) if (j.cfg && j.cfg[k] != null && k !== 'respaldo' && (!S.cfg[k] || String(S.cfg[k]) === String(CFG0[k]))) S.cfg[k] = j.cfg[k];
+    guardarCfg(); invalidar(); render(); if (!$('#hoja').hidden) cerrarHoja(); toast(`Se cargaron ${n.length} registros${regs.length - n.length ? ` (${regs.length - n.length} ya estaban)` : ''}`, 4000);
+  } catch (e) { toast('Ese archivo no es una copia de esta app', 4000); }
+}
+function csv(modo) {
+  const q = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return /[",;\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }, l = obs().slice().reverse();
+  const f = modo === 'obs' ? [['Fecha', 'Semana', 'Categoria', 'Observación', 'Responsable', 'Fecha compromiso', 'Estado', 'Área', 'Fecha de cierre', 'Acción correctiva'], ...l.filter(enChecklist).map(o => [fNum(o.fecha), semTxt(o.fecha), o.cat, titulo(o), o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso), o.estado === 'cerrado' ? 'Cerrado' : 'Abierto', o.area, fNum(o.cierre), o.accion])]
+    : [['N°', 'FECHA', 'MES', 'NOMBRE COMPLETO DEL PERSONAL', 'ÁREA', 'TURNO', 'INCIDENCIA'], ...l.filter(o => o.clase === 'personal').map((o, i) => [i + 1, fNum(o.fecha), MESES[+o.fecha.slice(5, 7) - 1], o.persona, (o.area || '').toUpperCase(), (o.turno || '').toUpperCase(), o.incidencia])];
+  hojaListo({blob: new Blob(['\ufeff' + f.map(r => r.map(q).join(',')).join('\r\n')], {type: 'text/csv'}), nombre: `${modo === 'obs' ? 'Observaciones' : 'BPM del personal'} ${hoyISO()}.csv`});
+}
+
+/* ================= Acciones ================= */
+const irA = (v, extra) => { S.view = v; S.max = 40; Object.assign(S, extra || {}); render(); scrollTo(0, 0); };
+const abrirInsp = id => { S.insp = id; S.falta = false; if (S.view !== 'insp') history.pushState({insp: 1}, ''); irA('insp'); };
+const ACC = {
+  nav: d => irA(d.v), 'ir-obs': d => irA('obs', {filtro: d.v, cat: '', q: ''}), cerrar: () => cerrarHoja(),
+  filtro: d => irA('obs', {filtro: d.v}), mas: () => { S.max += 40; render(); }, sems: d => { S.sems = +d.v; render(); }, pareto: d => { S.pareto = d.v; render(); },
+  lee: d => { $('#' + d.g).textContent = d.t; },
+  nueva: d => nuevaObs(d.t),
+  'nueva-item': d => { const i = S.recs.get(S.insp), it = ITEMS[d.n - 1], ok = i.resp[it.n] === 'c', p = it.tipo === 'personal'; nuevaObs(it.tipo, {cat: it.cat, item: it.n, insp: i.id, fecha: i.fecha, turno: i.turno, compromiso: ok || p ? i.fecha : addDays(i.fecha, 7), estado: ok || p ? 'cerrado' : 'abierto', ...(it.inc ? {incidencia: it.inc} : {})}); },
+  ver: d => { const o = S.recs.get(d.id); if (o) verObs(o); },
+  editar: d => { const o = S.recs.get(d.id); F = {...o, desc: o.desc || '', resp: o.resp || '', fotos: [...(o.fotos || [])], modo: 'obs', nuevas: [], campoFotos: 'fotos', nuevo: false}; pintarObs(); },
+  poner: d => { leer(); F[d.c] = d.v; repintar(); },
+  frase: d => { leer(); F.desc = d.v; repintar(); const t = $('#hoja [data-f=desc]'); t.focus(); t.setSelectionRange(d.v.length, d.v.length); },
+  plazo: d => { leer(); F.compromiso = addDays(F.fecha || hoyISO(), +d.v); repintar(); },
+  dictar, camara: () => { leer(); if (F.modo === 'obs') DB.set('borrador', F); $('#f-camara').click(); }, galeria: () => { leer(); $('#f-galeria').click(); },
+  'foto-quitar': d => { leer(); F[F.campoFotos] = F[F.campoFotos].filter(x => x !== d.id); repintar(); },
+  'obs-guardar': guardarObs,
+  'obs-borrar': d => { if (confirm('¿Eliminar esta observación y sus fotos? No se puede deshacer.')) { cerrarHoja(); borrarObs(S.recs.get(d.id)); toast('Observación eliminada'); } },
+  cierre: d => { F = {modo: 'cierre', id: d.id, accion: S.recs.get(d.id).accion || '', cierre: hoyISO(), fotosCierre: [], nuevas: [], campoFotos: 'fotosCierre'}; pintarCierre(); },
+  'cierre-ok': () => { leer(); const o = S.recs.get(F.id); if (!F.accion.trim()) return errorForm('Escribe qué se hizo para corregirlo.'); if (!F.cierre || F.cierre < o.fecha || F.cierre > hoyISO()) return errorForm('Revisa la fecha de cierre.');
+    F.guardado = true; const r = {...o, estado: 'cerrado', accion: F.accion.trim(), cierre: F.cierre, fotosCierre: [...(o.fotosCierre || []), ...F.fotosCierre]}; cerrarHoja(); guardar(r); toast('Observación cerrada'); },
+  reabrir: d => { const o = {...S.recs.get(d.id), estado: 'abierto', cierre: ''}; cerrarHoja(); guardar(o); toast('Observación abierta otra vez'); },
+  compartir: async d => {
+    const o = S.recs.get(d.id), t = `*Observación de calidad* (${fNum(o.fecha)})\n${titulo(o)}${o.area ? '\nÁrea: ' + o.area : ''}${o.resp ? '\nResponsable: ' + o.resp.replace(/\n/g, ', ') : ''}\nCompromiso: ${o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)}\nEstado: ${EST[estado(o)]}`;
+    const fs = []; for (const id of [...(o.fotos || []), ...(o.fotosCierre || [])].slice(0, 5)) { const f = await DB.get('fotos', id); if (f) fs.push(new File([f.blob], id + '.jpg', {type: 'image/jpeg'})); }
+    if (NAT) { if (!await aNativo(fs.map(f => [f.name, f])) || !NAT.compartir(t)) sinEspacio(); return; }
+    if (navigator.share) { try { await navigator.share(fs.length && navigator.canShare && navigator.canShare({files: fs}) ? {text: t, files: fs} : {text: t}); return; } catch (e) { if (e.name === 'AbortError') return; } }
+    open('https://wa.me/?text=' + encodeURIComponent(t), '_blank', 'noopener');
+  },
+  'insp-nueva': () => { const p = insps().find(i => !i.listo); if (p) { abrirInsp(p.id); return toast('Tienes una inspección sin terminar'); } const i = {id: uid(), tipo: 'insp', fecha: hoyISO(), turno: 'Día', resp: {}, listo: false, autor: S.cfg.inspector}; guardar(i); abrirInsp(i.id); },
+  'insp-abrir': d => abrirInsp(d.id), 'insp-hist': () => toast('De esta semana solo se importó el porcentaje, no el detalle', 3500),
+  resp: d => { const i = S.recs.get(S.insp), n = +d.n; if (i.listo && !confirm('Esta inspección ya está terminada. ¿Cambiar la respuesta?')) return; guardar({...i, resp: {...i.resp, [n]: d.v}}); if (d.v === 'nc' && !obsDe(i.id, n).length) ACC['nueva-item']({n}); },
+  'insp-fin': () => {
+    const i = S.recs.get(S.insp), f = ITEMS.filter(it => !i.resp[it.n] || (i.resp[it.n] === 'nc' && !obsDe(i.id, it.n).length));
+    if (f.length) { S.falta = true; render(); $('#it' + f[0].n).scrollIntoView({block: 'center'}); return toast(i.resp[f[0].n] ? `Falta describir la observación del ítem ${f[0].n}` : `Faltan ${f.length} ítems por completar`, 3500); }
+    if (pctInsp(i) == null) return toast('Al menos un ítem debe aplicar', 3500);
+    guardar({...i, listo: true}); scrollTo(0, 0); toast(`Inspección terminada: ${pct(pctInsp(i))}`, 3500); },
+  'insp-borrar': async () => { if (!confirm('¿Eliminar esta inspección? Sus observaciones se conservan.')) return; const id = S.insp; S.recs.delete(id); await DB.del('rec', [id]); history.back(); toast('Inspección eliminada'); },
+  'insp-pdf': d => hojaListo(pdfInsp(S.recs.get(d.id))),
+  informe: () => { F = null; abrirInforme(); }, 'inf-rango': d => { const r = rangoInf(d.v); Object.assign(F, {k: d.v, a: r[0], b: r[1]}); abrirInforme(); },
+  'inf-crear': async () => { if (!F.a || !F.b || F.a > F.b) return errorForm('Revisa las fechas.'); const b = $('#b-inf'); b.disabled = true; b.textContent = 'Generando…'; try { hojaListo(await informe({...F})); } catch (e) { console.error(e); b.disabled = false; b.textContent = 'Generar PDF'; errorForm('No se pudo generar el PDF. Prueba sin fotos.'); } },
+  'arch-ver': async () => { if (!await aNativo([[listo.nombre, listo.blob]])) return sinEspacio(); if (!NAT.ver()) toast('No hay una app para abrir PDF. Compártelo o guárdalo.', 3500); },
+  'arch-compartir': async () => { const r = listo; if (NAT) { if (await aNativo([[r.nombre, r.blob]]) && NAT.compartir('')) hechaCopia(r); else sinEspacio(); return; } try { await navigator.share({files: [new File([r.blob], r.nombre, {type: r.blob.type})], title: r.nombre}); hechaCopia(r); } catch (e) { if (e.name !== 'AbortError') { bajar(r); hechaCopia(r); } } },
+  'arch-bajar': async () => { if (NAT) { const r = listo; if (await aNativo([[r.nombre, r.blob]]) && NAT.guardar()) { hechaCopia(r); toast('Guardado en Descargas, carpeta Calidad BPM', 3500); } else sinEspacio(); return; } bajar(listo); hechaCopia(listo); toast('Guardado en Descargas'); },
+  aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
+  respaldo, restaurar: () => $('#f-restaurar').click(), csv: d => csv(d.v),
+  'cfg-guardar': () => { const c = S.cfg, n = k => parseFloat($('#c-' + k).value); ['planta', 'inspector', 'jefe'].forEach(k => { c[k] = $('#c-' + k).value.trim(); }); if (n('metaBpm') > 0 && n('metaBpm') <= 100) c.metaBpm = n('metaBpm'); if (n('metaPers') >= 0) c.metaPers = n('metaPers');
+    const l = $('#c-areas').value.split('\n').map(x => x.trim()).filter(Boolean); if (l.length) c.areas = [...new Set(l)]; guardarCfg(); render(); toast('Ajustes guardados'); },
+  'borrar-todo': async () => { if (!confirm(`¿Borrar los ${S.recs.size} registros y todas las fotos de este celular? No se puede deshacer.`) || !confirm('¿Ya guardaste una copia de seguridad? Toca Aceptar para borrar todo.')) return; await DB.tx('rec', 'readwrite', s => { s.clear(); }); await DB.tx('fotos', 'readwrite', s => { s.clear(); }); S.recs.clear(); invalidar(); irA('inicio'); toast('Datos borrados'); },
+  instalar: async () => { const p = S.instalable; if (!p) return; p.prompt(); await p.userChoice; S.instalable = null; render(); },
+  'bienvenida-ok': () => { S.cfg.planta = $('#b-planta').value.trim(); S.cfg.inspector = $('#b-inspector').value.trim(); S.cfg.visto = 1; guardarCfg(); render(); cerrarHoja(); },
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b) return; const f = ACC[b.dataset.act]; if (f) { e.preventDefault(); f(b.dataset); } });
+document.addEventListener('change', e => {
+  const t = e.target, d = t.dataset;
+  if (['f-camara', 'f-galeria'].includes(t.id)) { const l = [...t.files]; t.value = ''; agregarFotos(l); }
+  else if (t.id === 'f-restaurar') { const f = t.files[0]; t.value = ''; if (f) restaurar(f); }
+  else if (d.ch === 'cat') { S.cat = t.value; S.max = 40; render(); }
+  else if (d.ins) { const i = S.recs.get(S.insp); if (d.ins === 'fecha' && (!t.value || t.value > hoyISO())) return render(); guardar({...i, [d.ins]: t.value}); if (d.ins === 'fecha') obsDe(i.id).forEach(o => guardar({...o, fecha: t.value, compromiso: o.compromiso === o.fecha ? t.value : o.compromiso < t.value ? t.value : o.compromiso, ...(o.cierre === o.fecha ? {cierre: t.value} : {})})); }
+  else if (d.inf) { if (t.type === 'checkbox') F[d.inf] = t.checked; else { F[d.inf] = t.value; F.k = ''; if (F.a && F.b) abrirInforme(); } }
+  else if ('area' in d && F) { leer(); F.otraArea = t.value === '*'; F.area = F.otraArea ? '' : t.value; repintar(); }
+  else if ('cerrado' in d && F) F.estado = t.checked ? 'cerrado' : 'abierto';
+  else if (d.re && F) { const inm = F.compromiso === F.fecha; leer(); if (d.f === 'fecha' && F.fecha && (inm || F.compromiso < F.fecha)) F.compromiso = F.fecha; if (F.fecha && F.compromiso) repintar(); }
+});
+document.addEventListener('input', e => {
+  const d = e.target.dataset;
+  if (d.ch === 'q') { S.q = e.target.value; const p = e.target.selectionStart; render(); const i = $('[data-ch=q]'); i.focus(); i.setSelectionRange(p, p); }
+  else if (d.f === 'persona' && F) { F.persona = e.target.value; $('#sug').innerHTML = sugPersonas(); }
+});
+
+/* ================= Arranque ================= */
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.instalable = e; if (S.view === 'inicio') render(); });
+addEventListener('appinstalled', () => { S.instalable = null; render(); });
+(async function () {
+  try { await DB.open(); (await DB.all('rec')).forEach(r => S.recs.set(r.id, r)); S.cfg = {...S.cfg, ...((await DB.get('kv', 'cfg')) || {})}; }
+  catch (e) { $('#vista').innerHTML = '<div class="vacio">No se pudo abrir el almacenamiento del celular. Revisa que no estés en modo incógnito.</div>'; return; }
+  render(); if (NAT && NAT.lista) NAT.lista();   // avisa que esta versión abrió bien
+  const b = await DB.get('kv', 'borrador');
+  if (!S.cfg.visto && !S.cfg.planta) abrirHoja(`${cabHoja('Bienvenido')}<p>Registra tus inspecciones y observaciones, genera el informe en PDF y mira si la planta mejora.</p>
+    <label class="campo"><span>Planta</span><input id="b-planta" placeholder="Ej.: Planta Lima"></label><label class="campo"><span>Tu nombre (sale en el informe)</span><input id="b-inspector" autocapitalize="words"></label>
+    <button class="btn pri" data-act="bienvenida-ok">Empezar</button><button class="btn" style="margin-top:10px" data-act="restaurar">Cargar mi historial o una copia</button>`);
+  else if (b && b.modo === 'obs') { F = b; pintarObs(); toast('Recuperamos la observación que estabas escribiendo', 3500); }
+  if (!NAT && 'serviceWorker' in navigator && location.hostname !== 'localhost') {
+    const habia = !!navigator.serviceWorker.controller; let ya = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (habia && !ya && $('#hoja').hidden) { ya = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {});
+  }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  let dia = hoyISO(); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && hoyISO() !== dia) { dia = hoyISO(); if ($('#hoja').hidden) render(); } });
+})();
