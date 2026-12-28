@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -133,6 +133,8 @@ function repetidas() {
   }
   return _rep;
 }
+/* Datos de ejemplo: siempre se ven marcados (listas, PDF, Excel, mensajes) y se borran juntos. */
+const demos = () => [...S.recs.values()].filter(x => x.demo);
 const entre = (l, a, b) => l.filter(r => r.fecha >= a && r.fecha <= b);
 function medir(a, b) {
   const os = entre(obs(), a, b), is = entre(listas(), a, b), hoy = hoyISO();
@@ -235,7 +237,7 @@ const cab = (t, sub) => `<header class="top"><div><h1>${esc(t)}</h1><small>${esc
 function fila(o) {
   const e = estado(o), quien = [o.resp, o.compromiso && o.compromiso !== o.fecha ? 'para el ' + fCorta(o.compromiso) : 'inmediato'].filter(Boolean).join(', ');
   return `<button class="rec" data-act="ver" data-id="${esc(o.id)}">${ic(o.clase)}<span class="rec-main"><b>${esc(titulo(o))}</b>
-    <small>${fCorta(o.fecha)}${o.area ? ', ' + esc(o.area) : ''}${(o.fotos || []).length ? `, ${o.fotos.length} foto${o.fotos.length > 1 ? 's' : ''}` : ''}</small><small>${esc(quien)}${repetidas().has(o.id) ? ' <span class="rep">Se repite</span>' : ''}</small></span><span class="est ${e}">${EST[e]}</span></button>`;
+    <small>${fCorta(o.fecha)}${o.area ? ', ' + esc(o.area) : ''}${(o.fotos || []).length ? `, ${o.fotos.length} foto${o.fotos.length > 1 ? 's' : ''}` : ''}</small><small>${esc(quien)}${repetidas().has(o.id) ? ' <span class="rep">Se repite</span>' : ''}${o.demo ? ' <span class="est abierto">Ejemplo</span>' : ''}</small></span><span class="est ${e}">${EST[e]}</span></button>`;
 }
 const listaObs = (l, vacio) => l.length ? `<div class="lista">${l.map(fila).join('')}</div>` : `<div class="vacio">${vacio}</div>`;
 const porUrgencia = (a, b) => (a.compromiso || a.fecha).localeCompare(b.compromiso || b.fecha);
@@ -247,6 +249,7 @@ function vInicio() {
   return `${cab(S.cfg.planta || 'BPM y PHS', fLarga(h))}
   ${S.instalable ? '<button class="banner" data-act="instalar">Toca aquí para instalar la app en tu celular</button>' : ''}
   ${S.nueva ? '<button class="banner" data-act="aplicar">Hay una versión nueva. Toca para actualizar ahora.</button>' : ''}
+  ${demos().length ? `<button class="banner" data-act="demo-borrar">Estás viendo ${demos().length} datos de ejemplo, no son registros reales. Toca para borrarlos.</button>` : ''}
   ${avisar ? `<button class="banner" data-act="respaldo">${S.cfg.respaldo ? `Tu última copia de seguridad fue hace ${dias(S.cfg.respaldo, h)} días` : 'Todavía no tienes una copia de seguridad'}. Toca para guardarla ahora.</button>` : ''}
   <button class="principal" data-act="${pend ? 'insp-abrir' : 'insp-nueva'}" ${pend ? `data-id="${esc(pend.id)}"` : ''}>${ic('check')}<span><b>${pend ? 'Continuar inspección' : 'Nueva inspección BPM'}</b>${pend ? `${Object.keys(pend.resp).length} de ${ITEMS.length} ítems, del ${fCorta(pend.fecha)}` : `Checklist de ${ITEMS.length} ítems`}</span></button>
   <div class="tiles">
@@ -278,14 +281,14 @@ function vInsps() {
   <button class="principal" data-act="insp-nueva">${ic('check')}<span><b>Nueva inspección BPM</b>${ITEMS.length} ítems en 6 categorías</span></button>
   <h2 class="sec">Inspecciones</h2>
   ${l.length ? `<div class="lista">${l.slice(0, S.max).map(i => { const p = pctInsp(i), ok = p != null && p >= S.cfg.metaBpm / 100;
-    return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsDe(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(i.resp).length} de ${ITEMS.length}`}</small></span>
+    return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}${i.demo ? ' (ejemplo)' : ''}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsDe(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(i.resp).length} de ${ITEMS.length}`}</small></span>
     <span class="est ${!i.listo ? 'abierto' : ok ? 'cerrado' : 'vencido'}">${i.listo ? pct(p) : 'En curso'}</span></button>`; }).join('')}</div>` : '<div class="vacio">Todavía no hay inspecciones.</div>'}`;
 }
 
 function vInsp() {
   const i = S.recs.get(S.insp); if (!i) { S.view = 'insps'; return vInsps(); }
   const n = Object.keys(i.resp).length, p = pctInsp(i); let cat = '';
-  return `${cab(i.listo ? 'Inspección terminada' : 'Inspección BPM', fLarga(i.fecha))}
+  return `${cab((i.listo ? 'Inspección terminada' : 'Inspección BPM') + (i.demo ? ' (ejemplo)' : ''), fLarga(i.fecha))}
   <div class="dos"><label class="campo"><span>Fecha</span><input type="date" data-ins="fecha" value="${i.fecha}" max="${hoyISO()}"></label>
   <label class="campo"><span>Turno</span><select data-ins="turno">${['Día', 'Noche'].map(t => `<option ${i.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
   <div class="prog"><div class="prog-t"><span>${n} de ${ITEMS.length} ítems</span><span>${p == null ? '' : pct(p) + ' de cumplimiento'}</span></div><div class="barra"><i style="width:${n / ITEMS.length * 100}%"></i></div></div>
@@ -430,7 +433,7 @@ async function guardarObs() {
 function verObs(o) {
   F = null; const e = estado(o), D = (k, v) => v ? `<div class="dato"><span>${k}</span><b>${esc(v)}</b></div>` : '';
   abrirHoja(`${cabHoja(o.clase === 'personal' ? o.incidencia : TIPOS[o.clase].t)}
-  <span class="est ${e}">${EST[e]}</span>${repetidas().has(o.id) ? ' <span class="est vencido">Se repite en 30 días</span>' : ''}
+  <span class="est ${e}">${EST[e]}</span>${repetidas().has(o.id) ? ' <span class="est vencido">Se repite en 30 días</span>' : ''}${o.demo ? ' <span class="est abierto">Dato de ejemplo</span>' : ''}
   <p style="font-size:18px;font-weight:600;white-space:pre-line">${esc(titulo(o))}</p>${htmlFotos(o.fotos)}
   <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}</div>
   ${(o.fotosCierre || []).length ? `<span class="etq">Después de corregir</span>${htmlFotos(o.fotosCierre)}` : ''}
@@ -480,7 +483,7 @@ function encabezado(d, tit, sub) {
   d.caja(0, 0, d.W, 74, AZ); d.texto(M, 34, tit, {tam: 17, neg: true, color: '#ffffff'}); d.texto(M, 54, sub, {tam: 10, color: '#ffffff'});
   d.texto(d.W - M, 34, S.cfg.planta || '', {tam: 11, neg: true, color: '#ffffff', al: 'd'}); d.texto(d.W - M, 54, 'Emitido: ' + fNum(hoyISO()), {tam: 9, color: '#ffffff', al: 'd'});
 }
-function pies(d) { d.pags.forEach((p, i) => { d.p = p; d.linea(M, d.H - 34, d.W - M, d.H - 34, LN); d.texto(M, d.H - 22, d.titulo, {tam: 7.5, color: GR}); d.texto(d.W - M, d.H - 22, `Página ${i + 1} de ${d.pags.length}`, {tam: 7.5, color: GR, al: 'd'}); }); }
+function pies(d) { d.pags.forEach((p, i) => { d.p = p; if (d.demo) { d.caja(0, i ? 0 : 74, d.W, 14, '#fdf1d8'); d.texto(d.W / 2, i ? 10 : 84, 'CONTIENE DATOS DE EJEMPLO - NO ES UN REGISTRO REAL DE LA PLANTA', {tam: 8, neg: true, color: '#8a5a00', al: 'c'}); } d.linea(M, d.H - 34, d.W - M, d.H - 34, LN); d.texto(M, d.H - 22, d.titulo, {tam: 7.5, color: GR}); d.texto(d.W - M, d.H - 22, `Página ${i + 1} de ${d.pags.length}`, {tam: 7.5, color: GR, al: 'd'}); }); }
 const FIN = 795;
 /* Tabla con filas de alto variable; repite el encabezado en cada página. cols: [título, ancho, alineación] */
 function tabla(d, y, cols, filas) {
@@ -508,10 +511,11 @@ function firmas(d, y) {
 async function informe(op) {
   const {a, b} = op, corte = b < hoyISO() ? b : hoyISO(), una = dias(a, b) === 6 && lunes(a) === a, per = `${una ? semTxt(a) + ', del ' : 'Del '}${fNum(a)} al ${fNum(b)}`;
   const d = new PDF(`Informe de observaciones de calidad - ${per}`), os = entre(obs(), a, b).filter(o => op.pers || o.clase !== 'personal').reverse();
+  d.demo = demos().some(x => x.fecha <= b);
   const gen = os.filter(o => o.clase !== 'personal'), per2 = os.filter(o => o.clase === 'personal');
   const ant = op.ant ? obs().filter(o => o.fecha < a && o.estado !== 'cerrado' && (op.pers || o.clase !== 'personal')).reverse() : [];
   const num = new Map([...gen, ...per2, ...ant].map((o, i) => [o.id, i + 1])), ev = evaluar(a, b), ab = os.filter(o => o.estado !== 'cerrado'), meta = S.cfg.metaBpm / 100;
-  encabezado(d, 'Informe de observaciones de calidad', per + (S.cfg.inspector ? `. Responsable: ${S.cfg.inspector}` : '')); let y = 92;
+  encabezado(d, 'Informe de observaciones de calidad', per + (S.cfg.inspector ? `. Responsable: ${S.cfg.inspector}` : '')); let y = 98;
   const c = ev.act.cumpl, tw = (d.W - 2 * M - 24) / 4;
   [['Cumplimiento BPM', c == null ? 's/d' : pct(c), c == null ? 'sin inspecciones' : `${c >= meta ? 'Cumple' : 'No cumple'} la meta (${S.cfg.metaBpm}%)`, c == null ? '' : c >= meta ? COL.cerrado : COL.vencido],
     ['Observaciones', os.length, `${gen.length} de planta, ${per2.length} del personal`, ''], ['Cerradas', os.length - ab.length, os.length ? pct((os.length - ab.length) / os.length) + ' del periodo' : '', COL.cerrado],
@@ -536,7 +540,7 @@ async function informe(op) {
       d.linea(M, y0, d.W - M - 70, y0, '#9fb0b6'); d.linea(M, y0 - meta * H, d.W - M - 66, y0 - meta * H, '#14242a', .9, true); d.texto(d.W - M, y0 - meta * H + 3, `Meta ${S.cfg.metaBpm}%`, {tam: 8, neg: true, al: 'd'}); y = y0 + 14;
     }
   }
-  const cols = [['N°', 24, 'c'], ['Fecha', 50], ['Categoría y área', 98], ['Observación', 189], ['Responsable', 58], ['Compromiso', 54], ['Estado', 50.28]];
+  const cols = [['N°', 24, 'c'], ['Fecha', 50], ['Categoría y área', 98], ['Observación', 181], ['Responsable', 66], ['Compromiso', 54], ['Estado', 50.28]];
   const fil = o => { const e = estado(o); return [num.get(o.id), `${fNum(o.fecha)}\n${semTxt(o.fecha)}`, o.cat + (o.area ? '\n' + o.area : ''), titulo(o, op.ocultar) + (o.accion ? `\nAcción: ${o.accion}` : ''), o.resp || '-', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso), {t: EST[e] + (e === 'cerrado' && o.cierre && o.cierre !== o.fecha ? '\n' + fNum(o.cierre) : ''), neg: true, color: COL[e]}]; };
   y = seccion(d, y, 'Observaciones del periodo');
   if (gen.length) y = tabla(d, y, cols, gen.map(fil)); else { d.texto(M, y + 6, 'No se registraron observaciones de planta en este periodo.', {tam: 9, color: GR}); y += 12; }
@@ -562,12 +566,13 @@ async function informe(op) {
 }
 function pdfInsp(i) {
   const d = new PDF(`Checklist de BPM y PHS - ${fNum(i.fecha)}`), v = Object.values(i.resp), n = k => v.filter(x => x === k).length, p = pctInsp(i), meta = S.cfg.metaBpm / 100, filas = []; let cat = '';
+  d.demo = !!i.demo || obsDe(i.id).some(o => o.demo);
   encabezado(d, 'Checklist de BPM y PHS', `${semTxt(i.fecha)}, ${fNum(i.fecha)}. Turno: ${i.turno}. Responsable: ${i.autor || S.cfg.inspector || '-'}`);
   ITEMS.forEach(it => {
     if (it.cat !== cat) filas.push({grupo: cat = it.cat}); const r = i.resp[it.n], os = obsDe(i.id, it.n).reverse(), X = k => ({t: r === k ? 'X' : '', neg: true, color: k === 'nc' ? COL.vencido : '#14242a'});
     filas.push([it.n, it.t, X('c'), X('nc'), X('na'), os.map(o => titulo(o) + (o.estado === 'cerrado' ? ' (corregido)' : '')).join('\n'), os.map(o => [o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)].filter(Boolean).join(', ')).join('\n')]);
   });
-  let y = tabla(d, 88, [['N°', 22, 'c'], ['Ítem a verificar', 172], ['Cumple', 38, 'c'], ['No cumple', 46, 'c'], ['N/A', 26, 'c'], ['Observaciones', 141], ['Resp. y fecha', 78.28]], filas);
+  let y = tabla(d, 96, [['N°', 22, 'c'], ['Ítem a verificar', 172], ['Cumple', 38, 'c'], ['No cumple', 46, 'c'], ['N/A', 26, 'c'], ['Observaciones', 141], ['Resp. y fecha', 78.28]], filas);
   y = seccion(d, y, 'Cálculo del resultado', 170);
   y = tabla(d, y, [['Concepto', 260], ['Resultado', 263.28]], [['Ítems que cumplen', n('c')], ['Ítems que no cumplen', n('nc')], ['Ítems que no aplican (no cuentan)', n('na')], ['Cumplimiento', {t: pct(p), neg: true}], ['Meta', S.cfg.metaBpm + '%'], ['Resultado', {t: p != null && p >= meta ? 'CUMPLE LA META' : 'NO CUMPLE LA META', neg: true, color: p != null && p >= meta ? COL.cerrado : COL.vencido}]]);
   firmas(d, y); pies(d); return {blob: d.blob(), nombre: `Checklist BPM ${semTxt(i.fecha)} ${i.fecha}.pdf`};
@@ -607,9 +612,9 @@ async function respaldo() {
 }
 async function restaurar(file) {
   try {
-    const j = JSON.parse(await file.text()); if (j.app !== 'calidad-bpm' || !Array.isArray(j.registros)) throw new Error('formato');
+    const j = JSON.parse(await file.text()); const ej = j.app === 'bpm-phs-ejemplo'; if ((!ej && j.app !== 'calidad-bpm') || !Array.isArray(j.registros)) throw new Error('formato');
     const esF = f => /^\d{4}-\d\d-\d\d$/.test(f || ''), regs = j.registros.filter(r => r && r.id && esF(r.fecha) && (r.tipo === 'insp' || (r.tipo === 'obs' && TIPOS[r.clase]))), n = [];
-    for (const r of regs) { const c = S.recs.get(r.id); if (!c || (r.act || 0) > (c.act || 0)) n.push(r); }
+    for (const r of regs) { const c = S.recs.get(r.id); if (!c || (r.act || 0) > (c.act || 0)) n.push(ej ? {...r, demo: true} : r); }
     const fotos = []; for (const f of j.fotos || []) if (/^data:image\/jpeg;base64,/.test(f.data)) fotos.push({id: f.id, w: f.w, h: f.h, blob: await (await fetch(f.data)).blob()});
     await DB.put('fotos', fotos); await DB.put('rec', n); n.forEach(r => S.recs.set(r.id, r));
     for (const k in CFG0) if (j.cfg && j.cfg[k] != null && k !== 'respaldo' && (!S.cfg[k] || String(S.cfg[k]) === String(CFG0[k]))) S.cfg[k] = j.cfg[k];
@@ -618,8 +623,8 @@ async function restaurar(file) {
 }
 function csv(modo) {
   const q = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return /[",;\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }, l = obs().slice().reverse();
-  const f = modo === 'obs' ? [['Fecha', 'Semana', 'Categoria', 'Observación', 'Responsable', 'Fecha compromiso', 'Estado', 'Área', 'Fecha de cierre', 'Acción correctiva'], ...l.filter(enChecklist).map(o => [fNum(o.fecha), semTxt(o.fecha), o.cat, titulo(o), o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso), o.estado === 'cerrado' ? 'Cerrado' : 'Abierto', o.area, fNum(o.cierre), o.accion])]
-    : [['N°', 'FECHA', 'MES', 'NOMBRE COMPLETO DEL PERSONAL', 'ÁREA', 'TURNO', 'INCIDENCIA'], ...l.filter(o => o.clase === 'personal').map((o, i) => [i + 1, fNum(o.fecha), MESES[+o.fecha.slice(5, 7) - 1], o.persona, (o.area || '').toUpperCase(), (o.turno || '').toUpperCase(), o.incidencia])];
+  const f = modo === 'obs' ? [['Fecha', 'Semana', 'Categoria', 'Observación', 'Responsable', 'Fecha compromiso', 'Estado', 'Área', 'Fecha de cierre', 'Acción correctiva'], ...l.filter(enChecklist).map(o => [fNum(o.fecha), semTxt(o.fecha), o.cat, (o.demo ? '[EJEMPLO] ' : '') + titulo(o), o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso), o.estado === 'cerrado' ? 'Cerrado' : 'Abierto', o.area, fNum(o.cierre), o.accion])]
+    : [['N°', 'FECHA', 'MES', 'NOMBRE COMPLETO DEL PERSONAL', 'ÁREA', 'TURNO', 'INCIDENCIA'], ...l.filter(o => o.clase === 'personal').map((o, i) => [i + 1, fNum(o.fecha), MESES[+o.fecha.slice(5, 7) - 1], (o.demo ? '[EJEMPLO] ' : '') + o.persona, (o.area || '').toUpperCase(), (o.turno || '').toUpperCase(), o.incidencia])];
   hojaListo({blob: new Blob(['\ufeff' + f.map(r => r.map(q).join(',')).join('\r\n')], {type: 'text/csv'}), nombre: `${modo === 'obs' ? 'Observaciones' : 'BPM del personal'} ${hoyISO()}.csv`});
 }
 
@@ -646,7 +651,7 @@ const ACC = {
     F.guardado = true; const r = {...o, estado: 'cerrado', accion: F.accion.trim(), cierre: F.cierre, fotosCierre: [...(o.fotosCierre || []), ...F.fotosCierre]}; cerrarHoja(); guardar(r); toast('Observación cerrada'); },
   reabrir: d => { const o = {...S.recs.get(d.id), estado: 'abierto', cierre: ''}; cerrarHoja(); guardar(o); toast('Observación abierta otra vez'); },
   compartir: async d => {
-    const o = S.recs.get(d.id), t = `*Observación de calidad* (${fNum(o.fecha)})\n${titulo(o)}${o.area ? '\nÁrea: ' + o.area : ''}${o.resp ? '\nResponsable: ' + o.resp.replace(/\n/g, ', ') : ''}\nCompromiso: ${o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)}\nEstado: ${EST[estado(o)]}`;
+    const o = S.recs.get(d.id), t = `${o.demo ? '[EJEMPLO, no es real] ' : ''}*Observación de calidad* (${fNum(o.fecha)})\n${titulo(o)}${o.area ? '\nÁrea: ' + o.area : ''}${o.resp ? '\nResponsable: ' + o.resp.replace(/\n/g, ', ') : ''}\nCompromiso: ${o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)}\nEstado: ${EST[estado(o)]}`;
     const fs = []; for (const id of [...(o.fotos || []), ...(o.fotosCierre || [])].slice(0, 5)) { const f = await DB.get('fotos', id); if (f) fs.push(new File([f.blob], id + '.jpg', {type: 'image/jpeg'})); }
     if (NAT) { if (!await aNativo(fs.map(f => [f.name, f])) || !NAT.compartir(t)) sinEspacio(); return; }
     if (navigator.share) { try { await navigator.share(fs.length && navigator.canShare && navigator.canShare({files: fs}) ? {text: t, files: fs} : {text: t}); return; } catch (e) { if (e.name === 'AbortError') return; } }
@@ -671,6 +676,9 @@ const ACC = {
   respaldo, restaurar: () => $('#f-restaurar').click(), csv: d => csv(d.v),
   'cfg-guardar': () => { const c = S.cfg, n = k => parseFloat($('#c-' + k).value); ['planta', 'inspector', 'jefe'].forEach(k => { c[k] = $('#c-' + k).value.trim(); }); if (n('metaBpm') > 0 && n('metaBpm') <= 100) c.metaBpm = n('metaBpm'); if (n('metaPers') >= 0) c.metaPers = n('metaPers');
     const l = $('#c-areas').value.split('\n').map(x => x.trim()).filter(Boolean); if (l.length) c.areas = [...new Set(l)]; guardarCfg(); render(); toast('Ajustes guardados'); },
+  'demo-borrar': async () => {
+    const l = demos(); if (!l.length || !confirm(`¿Borrar los ${l.length} datos de ejemplo? Tus registros reales no se tocan.`)) return;
+    l.forEach(x => S.recs.delete(x.id)); invalidar(); render(); await DB.del('rec', l.map(x => x.id)); await DB.del('fotos', l.flatMap(x => [...(x.fotos || []), ...(x.fotosCierre || [])])); toast('Datos de ejemplo borrados'); },
   'borrar-todo': async () => { if (!confirm(`¿Borrar los ${S.recs.size} registros y todas las fotos de este celular? No se puede deshacer.`) || !confirm('¿Ya guardaste una copia de seguridad? Toca Aceptar para borrar todo.')) return; await DB.tx('rec', 'readwrite', s => { s.clear(); }); await DB.tx('fotos', 'readwrite', s => { s.clear(); }); S.recs.clear(); invalidar(); irA('inicio'); toast('Datos borrados'); },
   instalar: async () => { const p = S.instalable; if (!p) return; p.prompt(); await p.userChoice; S.instalable = null; render(); },
   'bienvenida-ok': () => { S.cfg.planta = $('#b-planta').value.trim(); S.cfg.inspector = $('#b-inspector').value.trim(); S.cfg.visto = 1; guardarCfg(); render(); cerrarHoja(); },
