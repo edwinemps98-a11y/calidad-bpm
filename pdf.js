@@ -65,7 +65,7 @@ class PDF {
     obj(2, `<</Type/Pages/Count ${nP}/Kids[${this.pags.map((_, i) => idPag(i) + ' 0 R').join(' ')}]>>`);
     obj(3, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>');
     obj(4, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>');
-    obj(5, `<</Title ${hex16(this.titulo)}/Producer(Calidad BPM)>>`);
+    obj(5, `<</Title ${hex16(this.titulo)}/Producer(BPM y PHS)>>`);
     this.imgs.forEach((m, i) => obj(idImg(i + 1), `<</Type/XObject/Subtype/Image/Width ${m.pw}/Height ${m.ph}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${m.bytes.length}>>`, m.bytes));
     this.pags.forEach((p, i) => {
       const x = [...p.i].map(n => `/I${n} ${idImg(n)} 0 R`).join(' '), c = enc.encode(p.c.join('\n'));

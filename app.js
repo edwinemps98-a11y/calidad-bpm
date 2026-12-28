@@ -1,7 +1,7 @@
-/* Calidad BPM — inspecciones, observaciones con foto, informe PDF e indicadores.
+/* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -244,7 +244,7 @@ function vInicio() {
   const h = hoyISO(), ab = obs().filter(o => o.estado !== 'cerrado').sort(porUrgencia), ven = ab.filter(o => estado(o) === 'vencido').length;
   const pend = insps().find(i => !i.listo), ult = semanasBpm(1)[0], meta = S.cfg.metaBpm / 100;
   const avisar = obs().length > 5 && (!S.cfg.respaldo || dias(S.cfg.respaldo, h) > 14);
-  return `${cab(S.cfg.planta || 'Calidad BPM', fLarga(h))}
+  return `${cab(S.cfg.planta || 'BPM y PHS', fLarga(h))}
   ${S.instalable ? '<button class="banner" data-act="instalar">Toca aquí para instalar la app en tu celular</button>' : ''}
   ${S.nueva ? '<button class="banner" data-act="aplicar">Hay una versión nueva. Toca para actualizar ahora.</button>' : ''}
   ${avisar ? `<button class="banner" data-act="respaldo">${S.cfg.respaldo ? `Tu última copia de seguridad fue hace ${dias(S.cfg.respaldo, h)} días` : 'Todavía no tienes una copia de seguridad'}. Toca para guardarla ahora.</button>` : ''}
@@ -603,7 +603,7 @@ const aB64 = b => new Promise((res, rej) => { const f = new FileReader(); f.onlo
 async function respaldo() {
   toast('Preparando la copia…'); const fotos = [];
   for (const f of await DB.all('fotos')) fotos.push({id: f.id, w: f.w, h: f.h, data: await aB64(f.blob)});
-  hojaListo({blob: new Blob([JSON.stringify({app: 'calidad-bpm', version: VERSION, cfg: S.cfg, registros: [...S.recs.values()], fotos})], {type: 'application/json'}), nombre: `Copia Calidad BPM ${hoyISO()}.json`, copia: true});
+  hojaListo({blob: new Blob([JSON.stringify({app: 'calidad-bpm', version: VERSION, cfg: S.cfg, registros: [...S.recs.values()], fotos})], {type: 'application/json'}), nombre: `Copia BPM y PHS ${hoyISO()}.json`, copia: true});
 }
 async function restaurar(file) {
   try {
@@ -666,7 +666,7 @@ const ACC = {
   'inf-crear': async () => { if (!F.a || !F.b || F.a > F.b) return errorForm('Revisa las fechas.'); const b = $('#b-inf'); b.disabled = true; b.textContent = 'Generando…'; try { hojaListo(await informe({...F})); } catch (e) { console.error(e); b.disabled = false; b.textContent = 'Generar PDF'; errorForm('No se pudo generar el PDF. Prueba sin fotos.'); } },
   'arch-ver': async () => { if (!await aNativo([[listo.nombre, listo.blob]])) return sinEspacio(); if (!NAT.ver()) toast('No hay una app para abrir PDF. Compártelo o guárdalo.', 3500); },
   'arch-compartir': async () => { const r = listo; if (NAT) { if (await aNativo([[r.nombre, r.blob]]) && NAT.compartir('')) hechaCopia(r); else sinEspacio(); return; } try { await navigator.share({files: [new File([r.blob], r.nombre, {type: r.blob.type})], title: r.nombre}); hechaCopia(r); } catch (e) { if (e.name !== 'AbortError') { bajar(r); hechaCopia(r); } } },
-  'arch-bajar': async () => { if (NAT) { const r = listo; if (await aNativo([[r.nombre, r.blob]]) && NAT.guardar()) { hechaCopia(r); toast('Guardado en Descargas, carpeta Calidad BPM', 3500); } else sinEspacio(); return; } bajar(listo); hechaCopia(listo); toast('Guardado en Descargas'); },
+  'arch-bajar': async () => { if (NAT) { const r = listo; if (await aNativo([[r.nombre, r.blob]]) && NAT.guardar()) { hechaCopia(r); toast('Guardado en Descargas', 3500); } else sinEspacio(); return; } bajar(listo); hechaCopia(listo); toast('Guardado en Descargas'); },
   aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
   respaldo, restaurar: () => $('#f-restaurar').click(), csv: d => csv(d.v),
   'cfg-guardar': () => { const c = S.cfg, n = k => parseFloat($('#c-' + k).value); ['planta', 'inspector', 'jefe'].forEach(k => { c[k] = $('#c-' + k).value.trim(); }); if (n('metaBpm') > 0 && n('metaBpm') <= 100) c.metaBpm = n('metaBpm'); if (n('metaPers') >= 0) c.metaPers = n('metaPers');

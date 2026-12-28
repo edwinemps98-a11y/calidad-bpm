@@ -1,5 +1,5 @@
 {
-  "id": "./", "name": "Calidad BPM", "short_name": "Calidad BPM",
+  "id": "./", "name": "BPM y PHS", "short_name": "BPM y PHS",
   "description": "Inspecciones de BPM, observaciones con foto, informe PDF e indicadores.",
   "lang": "es-PE", "start_url": "./index.html", "scope": "./", "display": "standalone", "orientation": "portrait",
   "background_color": "#f2f5f6", "theme_color": "#0f5566",
