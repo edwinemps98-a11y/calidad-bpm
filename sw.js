@@ -1,5 +1,5 @@
 /* Permite abrir la app sin internet. Al publicar cambios, subir el número de versión. */
-const PREFIJO = 'calidad-bpm-', CACHE = PREFIJO + 'v1.6.0';
+const PREFIJO = 'calidad-bpm-', CACHE = PREFIJO + 'v1.7.0';
 const ARCHIVOS = ['./', 'index.html', 'app.css', 'app.js', 'pdf.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/icon-180.png'];
 self.addEventListener('install', e => {
