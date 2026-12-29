@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -311,11 +311,10 @@ function vInsp() {
   <label class="campo"><span>Turno</span><select data-ins="turno">${['Día', 'Noche'].map(t => `<option ${i.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
   <div class="prog"><div class="prog-t"><span>${n} de ${ITEMS.length} ítems</span><span>${p == null ? '' : pct(p) + ' de cumplimiento'}</span></div><div class="barra"><i style="width:${n / ITEMS.length * 100}%"></i></div></div>
   ${ITEMS.map(it => {
-    const r = R[it.n], os = obsItem(i.id, it.n), sem = sueltasDe(i.id, it.n), t = it.cat !== cat ? `<h2 class="sec">${cat = it.cat}</h2>` : '', falta = S.falta && (!r || (r === 'nc' && !os.length));
+    const r = R[it.n], os = obsItem(i.id, it.n).reverse(), t = it.cat !== cat ? `<h2 class="sec">${cat = it.cat}</h2>` : '', falta = S.falta && (!r || (r === 'nc' && !os.length));
     return `${t}<div class="item ${falta ? 'falta' : ''}" id="it${it.n}"><p>${it.n}. ${esc(it.t)}</p>
     <div class="resp">${[['c', 'Cumple'], ['nc', 'No cumple'], ...(r === 'na' ? [['na', 'N/A']] : [])].map(([k, l]) => `<button class="${k} ${r === k ? 'on' : ''}" aria-pressed="${r === k}" data-act="resp" data-n="${it.n}" data-v="${k}">${l}</button>`).join('')}</div>
-    ${os.map(o => `<button class="mini" data-act="ver" data-id="${esc(o.id)}">${esc(titulo(o))} <span class="est ${estado(o)}">${EST[estado(o)]}</span></button>`).join('')}
-    ${sem.length ? `<small class="aviso-sem">No cumple por ${sem.length === 1 ? 'la observación registrada' : `las ${sem.length} observaciones registradas`} en Inicio esta semana${sem.every(o => o.estado === 'cerrado') ? ', aunque ya se corrigió' : ''}.</small>` : ''}
+    ${os.map((o, k) => `<button class="mini" data-act="ver" data-id="${esc(o.id)}"><b>${k + 1}.</b> ${esc(titulo(o))}<br><small>${fNum(o.fecha)}</small> <span class="est ${estado(o)}">${EST[estado(o)]}</span></button>`).join('')}
     ${r === 'nc' || r === 'c' ? `<button class="link" data-act="nueva-item" data-n="${it.n}">+ ${os.length ? 'Otra observación' : r === 'nc' ? 'Describir la observación' : 'Observación corregida en el momento'}</button>` : ''}</div>`;
   }).join('')}
   <div class="fila-btns">${i.listo ? `<button class="btn pri" data-act="insp-pdf" data-id="${esc(i.id)}">PDF del checklist</button>` : '<button class="btn pri" data-act="insp-fin">Terminar inspección</button>'}</div>
