@@ -89,6 +89,7 @@ nav button.on{color:var(--pri);font-weight:800}
 .resp button{border:1.5px solid #c4d0d4;border-radius:10px;padding:10px 2px;font-weight:700;font-size:14.5px}
 .resp .c.on{background:var(--bien);color:#fff;border-color:var(--bien)}.resp .nc.on{background:var(--mal);color:#fff;border-color:var(--mal)}.resp .na.on{background:#566870;color:#fff;border-color:#566870}
 .item .mini{display:block;width:100%;text-align:left;font-size:14px;background:var(--bg);border-radius:9px;padding:9px 10px;margin-top:8px}
+.item .aviso-sem{display:block;margin-top:8px;color:#8a5a00;font-size:14px;font-weight:600}
 .item.falta{border-color:var(--mal);box-shadow:0 0 0 2px var(--mal-bg)}
 /* KPI */
 .ver{border-radius:var(--r);padding:16px;margin:12px 0;background:var(--suave)}

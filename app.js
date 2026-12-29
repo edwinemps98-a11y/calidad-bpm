@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -107,12 +107,24 @@ const ITEMS = [
 const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: ''};
 const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, pareto: 'bpm', insp: null, falta: false, urls: new Map(), instalable: null};
 const guardarCfg = () => DB.set('cfg', S.cfg);
-let _obs = null, _rep = null;
-const invalidar = () => { _obs = _rep = null; };
+let _obs = null, _rep = null, _sem = null;
+const invalidar = () => { _obs = _rep = _sem = null; };
 const obs = () => _obs || (_obs = [...S.recs.values()].filter(r => r.tipo === 'obs').sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0)));
 const insps = () => [...S.recs.values()].filter(r => r.tipo === 'insp').sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
 const listas = () => insps().filter(i => i.listo);
 const obsDe = (iid, n) => obs().filter(o => o.insp === iid && (n == null || o.item === n));
+/* Observaciones de Inicio con ítem: pertenecen a la inspección de su semana (la siguiente a su fecha o, si no hay, la última). */
+const suelta = o => !!o.item && !(o.insp && S.recs.has(o.insp));
+function inspDe(o) {
+  const l = insps().filter(i => i.pct == null && !i.demo === !o.demo && lunes(i.fecha) === lunes(o.fecha));
+  return l.filter(i => i.fecha >= o.fecha).pop() || l[0];
+}
+function sueltasDe(iid, n) {
+  if (!_sem) { _sem = new Map(); obs().filter(suelta).forEach(o => { const i = inspDe(o); if (i) _sem.set(i.id, [...(_sem.get(i.id) || []), o]); }); }
+  return (_sem.get(iid) || []).filter(o => n == null || o.item === n);
+}
+const obsItem = (iid, n) => [...obsDe(iid, n), ...sueltasDe(iid, n)].sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
+const itemPersonal = inc => inc === INCID[3] ? 1 : (ITEMS.find(it => it.inc && it.inc === inc) || {}).n;
 /* En el Pareto de BPM y PHS solo entra lo del personal que salió del checklist (igual que en el Excel). */
 const enChecklist = o => o.clase !== 'personal' || !!o.insp || !!o.chk;
 const pctInsp = i => { if (i.pct != null) return i.pct; const v = Object.values(i.resp || {}), c = v.filter(x => x === 'c').length, nc = v.filter(x => x === 'nc').length; return c + nc ? c / (c + nc) : null; };
@@ -281,7 +293,7 @@ function vInsps() {
   <button class="principal" data-act="insp-nueva">${ic('check')}<span><b>Nueva inspección BPM</b>${ITEMS.length} ítems en 6 categorías</span></button>
   <h2 class="sec">Inspecciones</h2>
   ${l.length ? `<div class="lista">${l.slice(0, S.max).map(i => { const p = pctInsp(i), ok = p != null && p >= S.cfg.metaBpm / 100;
-    return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}${i.demo ? ' (ejemplo)' : ''}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsDe(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(i.resp).length} de ${ITEMS.length}`}</small></span>
+    return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}${i.demo ? ' (ejemplo)' : ''}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsItem(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(i.resp).length} de ${ITEMS.length}`}</small></span>
     <span class="est ${!i.listo ? 'abierto' : ok ? 'cerrado' : 'vencido'}">${i.listo ? pct(p) : 'En curso'}</span></button>`; }).join('')}</div>` : '<div class="vacio">Todavía no hay inspecciones.</div>'}`;
 }
 
@@ -293,10 +305,11 @@ function vInsp() {
   <label class="campo"><span>Turno</span><select data-ins="turno">${['Día', 'Noche'].map(t => `<option ${i.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
   <div class="prog"><div class="prog-t"><span>${n} de ${ITEMS.length} ítems</span><span>${p == null ? '' : pct(p) + ' de cumplimiento'}</span></div><div class="barra"><i style="width:${n / ITEMS.length * 100}%"></i></div></div>
   ${ITEMS.map(it => {
-    const r = i.resp[it.n], os = obsDe(i.id, it.n), t = it.cat !== cat ? `<h2 class="sec">${cat = it.cat}</h2>` : '', falta = S.falta && (!r || (r === 'nc' && !os.length));
+    const r = i.resp[it.n], os = obsItem(i.id, it.n), sem = sueltasDe(i.id, it.n), t = it.cat !== cat ? `<h2 class="sec">${cat = it.cat}</h2>` : '', falta = S.falta && (!r || (r === 'nc' && !os.length));
     return `${t}<div class="item ${falta ? 'falta' : ''}" id="it${it.n}"><p>${it.n}. ${esc(it.t)}</p>
     <div class="resp">${[['c', 'Cumple'], ['nc', 'No cumple'], ['na', 'N/A']].map(([k, l]) => `<button class="${k} ${r === k ? 'on' : ''}" aria-pressed="${r === k}" data-act="resp" data-n="${it.n}" data-v="${k}">${l}</button>`).join('')}</div>
     ${os.map(o => `<button class="mini" data-act="ver" data-id="${esc(o.id)}">${esc(titulo(o))} <span class="est ${estado(o)}">${EST[estado(o)]}</span></button>`).join('')}
+    ${sem.length && !r ? `<small class="aviso-sem">${sem.length === 1 ? 'Hay 1 observación' : `Hay ${sem.length} observaciones`} de esta semana. Sugerido: No cumple.</small>` : sem.some(o => o.estado !== 'cerrado') && r !== 'nc' ? '<small class="aviso-sem">Este ítem tiene una observación sin cerrar esta semana. Revisa la respuesta.</small>' : ''}
     ${r === 'nc' || r === 'c' ? `<button class="link" data-act="nueva-item" data-n="${it.n}">+ ${os.length ? 'Otra observación' : r === 'nc' ? 'Describir la observación' : 'Observación corregida en el momento'}</button>` : ''}</div>`;
   }).join('')}
   <div class="fila-btns">${i.listo ? `<button class="btn pri" data-act="insp-pdf" data-id="${esc(i.id)}">PDF del checklist</button>` : '<button class="btn pri" data-act="insp-fin">Terminar inspección</button>'}</div>
@@ -398,9 +411,10 @@ function pintarObs() {
   const p = F.clase === 'personal', plazo = F.compromiso === F.fecha ? 0 : dias(F.fecha, F.compromiso || F.fecha);
   const areas = p ? AREAS_P : S.cfg.areas, otra = F.otraArea || (F.area && !areas.includes(F.area));
   abrirHoja(`${cabHoja(F.nuevo ? TIPOS[F.clase].t : 'Editar observación')}
-  ${F.item ? `<p class="ayuda">Ítem ${F.item}: ${esc(ITEMS[F.item - 1].t)}</p>` : ''}
+  ${F.insp && F.item ? `<p class="ayuda">Ítem ${F.item}: ${esc(ITEMS[F.item - 1].t)}</p>` : ''}
   ${p ? `<label class="campo"><span>Persona</span><input data-f="persona" value="${esc(F.persona)}" placeholder="Nombre y apellido" autocapitalize="words" autocomplete="off"></label><div id="sug">${sugPersonas()}</div>
     <span class="etq">Incidencia</span><div class="chips wrap">${INCID.map(v => `<button class="chip ${F.incidencia === v ? 'on' : ''}" data-act="poner" data-c="incidencia" data-v="${esc(v)}">${v}</button>`).join('')}</div>` : ''}
+  ${!p && !F.insp ? `<label class="campo"><span>Ítem del checklist</span><select data-f="item"><option value="">Elegir ítem</option>${ITEMS.filter(it => it.cat === F.cat).map(it => `<option value="${it.n}" ${+F.item === it.n ? 'selected' : ''}>${it.n}. ${esc(it.t)}</option>`).join('')}<option value="0" ${String(F.item) === '0' ? 'selected' : ''}>No corresponde a ningún ítem</option></select></label>` : ''}
   <label class="campo"><span>${p ? 'Detalle (opcional)' : '¿Qué observaste?'}</span><textarea data-f="desc" autocapitalize="sentences">${esc(F.desc)}</textarea></label>
   ${!p && !F.desc.trim() ? `<div class="chips">${TIPOS[F.clase].fr.map(v => `<button class="chip" data-act="frase" data-v="${esc(v)}">${esc(v.trim())}…</button>`).join('')}</div>` : ''}
   ${NAT || window.SpeechRecognition || window.webkitSpeechRecognition ? '<button class="btn" data-act="dictar" id="b-voz">Dictar con la voz</button>' : ''}
@@ -420,14 +434,19 @@ async function guardarObs() {
   leer(); const p = F.clase === 'personal', h = hoyISO();
   if (p && !F.persona.trim()) return errorForm('Escribe el nombre de la persona.');
   if (!p && F.desc.trim().length < 4) return errorForm('Describe qué observaste.');
+  if (!p && !F.insp && F.nuevo && (F.item == null || F.item === '')) return errorForm('Elige el ítem del checklist o «No corresponde a ningún ítem».');
   if (!F.fecha || F.fecha > h) return errorForm('Revisa la fecha.');
   if (!F.compromiso || F.compromiso < F.fecha) F.compromiso = F.fecha;
   const base = S.recs.get(F.id) || {}, r = {...base, id: F.id, tipo: 'obs', clase: F.clase, cat: F.cat, fecha: F.fecha, area: (F.area || '').trim(), desc: F.desc.trim(), resp: F.resp.trim(), compromiso: F.compromiso, estado: F.estado, accion: F.accion || '', fotos: F.fotos};
   if (p) Object.assign(r, {persona: F.persona.trim(), incidencia: F.incidencia, turno: F.turno});
   if (F.insp) Object.assign(r, {insp: F.insp, item: F.item});
+  else { const n = p ? itemPersonal(F.incidencia) : F.item === '' || F.item == null ? null : +F.item; if (n == null) delete r.item; else r.item = n; }
   if (F.nuevo && r.estado === 'cerrado') { r.cierre = r.fecha; if (!r.accion) r.accion = 'Corregido en el momento'; }
   const quitadas = (base.fotos || []).filter(f => !r.fotos.includes(f)); F.guardado = true;
   cerrarHoja(); await guardar(r); DB.del('fotos', quitadas); toast(p || r.estado === 'cerrado' ? 'Guardada como cerrada' : 'Observación guardada');
+  if (!suelta(r) || (base.item === r.item && base.fecha === r.fecha)) return;
+  const i = inspDe(r); if (!i || !i.listo || i.resp[r.item] === 'nc') return;
+  if (confirm(`El checklist del ${fCorta(i.fecha)} ya está terminado. ¿Marcar el ítem ${r.item} como «No cumple»? El cumplimiento bajará.\n\n${ITEMS[r.item - 1].t}`)) guardar({...i, resp: {...i.resp, [r.item]: 'nc'}});
 }
 
 function verObs(o) {
@@ -435,7 +454,7 @@ function verObs(o) {
   abrirHoja(`${cabHoja(o.clase === 'personal' ? o.incidencia : TIPOS[o.clase].t)}
   <span class="est ${e}">${EST[e]}</span>${repetidas().has(o.id) ? ' <span class="est vencido">Se repite en 30 días</span>' : ''}${o.demo ? ' <span class="est abierto">Dato de ejemplo</span>' : ''}
   <p style="font-size:18px;font-weight:600;white-space:pre-line">${esc(titulo(o))}</p>${htmlFotos(o.fotos)}
-  <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}</div>
+  <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Ítem del checklist', o.item ? `${o.item}. ${ITEMS[o.item - 1].t}` : '')}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}</div>
   ${(o.fotosCierre || []).length ? `<span class="etq">Después de corregir</span>${htmlFotos(o.fotosCierre)}` : ''}
   ${o.estado !== 'cerrado' ? `<button class="btn pri" data-act="cierre" data-id="${esc(o.id)}">Cerrar observación</button>` : `<button class="btn" data-act="reabrir" data-id="${esc(o.id)}">Volver a abrir</button>`}
   <div class="fila-btns"><button class="btn" data-act="compartir" data-id="${esc(o.id)}">Compartir</button><button class="btn" data-act="editar" data-id="${esc(o.id)}">Editar</button></div>
@@ -566,10 +585,10 @@ async function informe(op) {
 }
 function pdfInsp(i) {
   const d = new PDF(`Checklist de BPM y PHS - ${fNum(i.fecha)}`), v = Object.values(i.resp), n = k => v.filter(x => x === k).length, p = pctInsp(i), meta = S.cfg.metaBpm / 100, filas = []; let cat = '';
-  d.demo = !!i.demo || obsDe(i.id).some(o => o.demo);
+  d.demo = !!i.demo || obsItem(i.id).some(o => o.demo);
   encabezado(d, 'Checklist de BPM y PHS', `${semTxt(i.fecha)}, ${fNum(i.fecha)}. Turno: ${i.turno}. Responsable: ${i.autor || S.cfg.inspector || '-'}`);
   ITEMS.forEach(it => {
-    if (it.cat !== cat) filas.push({grupo: cat = it.cat}); const r = i.resp[it.n], os = obsDe(i.id, it.n).reverse(), X = k => ({t: r === k ? 'X' : '', neg: true, color: k === 'nc' ? COL.vencido : '#14242a'});
+    if (it.cat !== cat) filas.push({grupo: cat = it.cat}); const r = i.resp[it.n], os = obsItem(i.id, it.n).reverse(), X = k => ({t: r === k ? 'X' : '', neg: true, color: k === 'nc' ? COL.vencido : '#14242a'});
     filas.push([it.n, it.t, X('c'), X('nc'), X('na'), os.map(o => titulo(o) + (o.estado === 'cerrado' ? ' (corregido)' : '')).join('\n'), os.map(o => [o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)].filter(Boolean).join(', ')).join('\n')]);
   });
   let y = tabla(d, 96, [['N°', 22, 'c'], ['Ítem a verificar', 172], ['Cumple', 38, 'c'], ['No cumple', 46, 'c'], ['N/A', 26, 'c'], ['Observaciones', 141], ['Resp. y fecha', 78.28]], filas);
@@ -659,9 +678,9 @@ const ACC = {
   },
   'insp-nueva': () => { const p = insps().find(i => !i.listo); if (p) { abrirInsp(p.id); return toast('Tienes una inspección sin terminar'); } const i = {id: uid(), tipo: 'insp', fecha: hoyISO(), turno: 'Día', resp: {}, listo: false, autor: S.cfg.inspector}; guardar(i); abrirInsp(i.id); },
   'insp-abrir': d => abrirInsp(d.id), 'insp-hist': () => toast('De esta semana solo se importó el porcentaje, no el detalle', 3500),
-  resp: d => { const i = S.recs.get(S.insp), n = +d.n; if (i.listo && !confirm('Esta inspección ya está terminada. ¿Cambiar la respuesta?')) return; guardar({...i, resp: {...i.resp, [n]: d.v}}); if (d.v === 'nc' && !obsDe(i.id, n).length) ACC['nueva-item']({n}); },
+  resp: d => { const i = S.recs.get(S.insp), n = +d.n; if (i.listo && !confirm('Esta inspección ya está terminada. ¿Cambiar la respuesta?')) return; guardar({...i, resp: {...i.resp, [n]: d.v}}); if (d.v === 'nc' && !obsItem(i.id, n).length) ACC['nueva-item']({n}); },
   'insp-fin': () => {
-    const i = S.recs.get(S.insp), f = ITEMS.filter(it => !i.resp[it.n] || (i.resp[it.n] === 'nc' && !obsDe(i.id, it.n).length));
+    const i = S.recs.get(S.insp), f = ITEMS.filter(it => !i.resp[it.n] || (i.resp[it.n] === 'nc' && !obsItem(i.id, it.n).length));
     if (f.length) { S.falta = true; render(); $('#it' + f[0].n).scrollIntoView({block: 'center'}); return toast(i.resp[f[0].n] ? `Falta describir la observación del ítem ${f[0].n}` : `Faltan ${f.length} ítems por completar`, 3500); }
     if (pctInsp(i) == null) return toast('Al menos un ítem debe aplicar', 3500);
     guardar({...i, listo: true}); scrollTo(0, 0); toast(`Inspección terminada: ${pct(pctInsp(i))}`, 3500); },
