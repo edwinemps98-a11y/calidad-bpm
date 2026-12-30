@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -105,7 +105,7 @@ const ITEMS = [
 
 /* ================= Estado y cálculos ================= */
 const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: ''};
-const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, insp: null, falta: false, urls: new Map(), instalable: null};
+const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, pareto: 'bpm', insp: null, falta: false, urls: new Map(), instalable: null};
 const guardarCfg = () => DB.set('cfg', S.cfg);
 let _obs = null, _rep = null, _sem = null;
 const invalidar = () => { _obs = _rep = _sem = null; };
@@ -184,9 +184,10 @@ const fmtInd = (f, v) => v == null ? 's/d' : f.esPct ? pct(v) : v.toFixed(1);
 /* En el informe, estos dos van como cantidad: «11 / 32». */
 const fmtInf = (f, v, m) => v != null && m.frac[f.k] ? m.frac[f.k].join(' / ') : fmtInd(f, v);
 const cambio = f => f.r === 'sd' ? 'sin comparación' : f.r === 'igual' ? 'sin cambio' : `${f.v > f.u ? '▲' : '▼'} ${f.r === 'mejora' ? 'mejora' : 'empeora'}`;
-/* Pareto global por categoría: planta y personal (este último en «Higiene del personal»). */
-function paretoDe(l) {
-  const m = new Map(CATS.map(c => [c, 0])); l.forEach(o => m.set(o.cat, (m.get(o.cat) || 0) + 1));
+/* 'bpm': global por categoría, planta y personal (este último en «Higiene del personal»). 'pers': solo personal, por incidencia. */
+function paretoDe(lista, modo = 'bpm') {
+  const pers = modo === 'pers', l = pers ? lista.filter(o => !dePlanta(o)) : lista, m = new Map(pers ? [] : CATS.map(c => [c, 0]));
+  l.forEach(o => { const k = pers ? o.incidencia : o.cat; m.set(k, (m.get(k) || 0) + 1); });
   let ac = 0; return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => { ac += n; return {k, n, p: l.length ? n / l.length : 0, ac: l.length ? ac / l.length : 0}; });
 }
 function semanasBpm(max, hasta = '9999') {
@@ -350,15 +351,15 @@ function gMeses(d, meta) {
   <line x1="0" x2="${W}" y1="${y(meta)}" y2="${y(meta)}" stroke="#566870" stroke-width="1.500" stroke-dasharray="5 4"/></svg>`;
 }
 function vKpi() {
-  const b = hoyISO(), a = addDays(b, -S.sems * 7 + 1), ev = evaluar(a, b), os = entre(obs(), a, b), par = paretoDe(os), tot = par.reduce((s, e) => s + e.n, 0), sem = semanasBpm(8), mes = mesesPersonal();
+  const b = hoyISO(), a = addDays(b, -S.sems * 7 + 1), ev = evaluar(a, b), os = entre(obs(), a, b), par = paretoDe(os, S.pareto), tot = par.reduce((s, e) => s + e.n, 0), sem = semanasBpm(8), mes = mesesPersonal();
   const zonas = new Map(); os.filter(o => o.clase !== 'personal' && o.area).forEach(o => zonas.set(o.area, (zonas.get(o.area) || 0) + 1));
   return `${cab('¿Estamos mejorando?', `${fCorta(a)} al ${fCorta(b)}, frente a ${fCorta(ev.pa)} al ${fCorta(ev.pb)}`)}
   <div class="seg">${[[4, '4 semanas'], [13, '3 meses'], [26, '6 meses']].map(([n, t]) => `<button class="${S.sems === n ? 'on' : ''}" data-act="sems" data-v="${n}">${t}</button>`).join('')}</div>
   <div class="ver ${ev.res}"><b>${ev.tit}</b><p>${ev.det}${ev.aviso ? ' ' + ev.aviso : ''}</p></div>
   <div class="card"><h3>Indicadores</h3>${ev.filas.map(f => `<div class="ind"><strong>${f.label}</strong><span class="v">${fmtInd(f, f.v)}</span><small>antes ${fmtInd(f, f.u)}${f.k === 'cumpl' ? `, meta ${S.cfg.metaBpm}%` : ''}</small><em class="${f.r}">${cambio(f)}</em></div>`).join('')}</div>
-  <div class="card"><h3>Pareto de BPM y PHS</h3>
+  <div class="card"><h3>Pareto de ${S.pareto === 'pers' ? 'higiene del personal' : 'BPM y PHS'}</h3><div class="seg" style="margin:8px 0">${[['bpm', 'BPM y PHS'], ['pers', 'Personal']].map(([k, t]) => `<button class="${S.pareto === k ? 'on' : ''}" data-act="pareto" data-v="${k}">${t}</button>`).join('')}</div>
   ${tot ? `<div class="ley"><span><i style="background:#1f7f97"></i>% individual</span><span><i class="l" style="background:#c07a00"></i>% acumulado</span></div>${gPareto(par)}<p class="lee" id="lee-par">${esc(par[0].k)}: ${par[0].n} de ${tot} (${pct(par[0].p)})</p>
-  <details><summary>Ver tabla</summary><table class="t"><tr><th>Categoría</th><th>N°</th><th>%</th><th>% acum.</th></tr>${par.map(e => `<tr><td>${esc(e.k)}</td><td>${e.n}</td><td>${pct(e.p)}</td><td>${pct(e.ac)}</td></tr>`).join('')}</table></details>` : '<p class="ayuda">Sin observaciones en este periodo.</p>'}</div>
+  <details><summary>Ver tabla</summary><table class="t"><tr><th>${S.pareto === 'pers' ? 'Incidencia' : 'Categoría'}</th><th>N°</th><th>%</th><th>% acum.</th></tr>${par.map(e => `<tr><td>${esc(e.k)}</td><td>${e.n}</td><td>${pct(e.p)}</td><td>${pct(e.ac)}</td></tr>`).join('')}</table></details>` : '<p class="ayuda">Sin observaciones en este periodo.</p>'}</div>
   <div class="card"><h3>Cumplimiento por semana</h3>${sem.length ? `<div class="ley"><span><i class="l" style="background:#566870"></i>Meta ${S.cfg.metaBpm}%</span></div>${gSemanas(sem, S.cfg.metaBpm / 100)}<p class="lee" id="lee-sem">Toca una semana para ver su valor</p>` : '<p class="ayuda">Aparecerá al terminar tu primera inspección.</p>'}</div>
   <div class="card"><h3>Higiene del personal por mes</h3><div class="ley"><span><i class="l" style="background:#566870"></i>Meta: máximo ${S.cfg.metaPers}</span><span>s/d: sin registros</span></div>${gMeses(mes, S.cfg.metaPers)}</div>
   ${zonas.size ? `<div class="card"><h3>Áreas con más observaciones</h3><table class="t">${[...zonas].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([k, n]) => `<tr><td>${esc(k)}</td><td>${n}</td></tr>`).join('')}</table></div>` : ''}
@@ -608,7 +609,7 @@ async function informe(op) {
       d.texto(M + 178, y, 'N°', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M - 45, y, '%', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M, y, '% acum.', {tam: 7.8, neg: true, color: GR, al: 'd'}); y += 5;
       const mx = par[0].p; par.forEach(e => { d.texto(M, y + 9, e.k, {tam: 8.3}); d.texto(M + 178, y + 9, String(e.n), {tam: 8.3, neg: true, al: 'd'}); if (e.n) d.caja(M + W0, y + 2, e.p / mx * (d.W - 2 * M - W0 - 95), 9, '#1f7f97'); d.texto(d.W - M - 45, y + 9, pct(e.p), {tam: 8.3, al: 'd'}); d.texto(d.W - M, y + 9, pct(e.ac), {tam: 8.3, al: 'd'}); y += 15; });
     };
-    barras(`Pareto de BPM y PHS${op.pers ? '' : ' (sin las del personal)'}`, paretoDe(os));
+    barras(`Pareto de BPM y PHS${op.pers ? '' : ' (sin las del personal)'}`, paretoDe(os)); if (op.pers) barras('Pareto de higiene del personal', paretoDe(os, 'pers'));
     const sem = semanasBpm(12, corte);
     if (sem.length > 1) {
       y = seccion(d, y, 'Cumplimiento del checklist por semana', 140); const H = 78, y0 = y + H + 6, w = (d.W - 2 * M - 70) / sem.length;
@@ -709,7 +710,7 @@ const irA = (v, extra) => { S.view = v; S.max = 40; Object.assign(S, extra || {}
 const abrirInsp = id => { S.insp = id; S.falta = false; if (S.view !== 'insp') history.pushState({insp: 1}, ''); irA('insp'); };
 const ACC = {
   nav: d => irA(d.v), 'ir-obs': d => irA('obs', {filtro: d.v, cat: '', q: ''}), cerrar: () => cerrarHoja(),
-  filtro: d => irA('obs', {filtro: d.v}), mas: () => { S.max += 40; render(); }, sems: d => { S.sems = +d.v; render(); },
+  filtro: d => irA('obs', {filtro: d.v}), mas: () => { S.max += 40; render(); }, sems: d => { S.sems = +d.v; render(); }, pareto: d => { S.pareto = d.v; render(); },
   lee: d => { $('#' + d.g).textContent = d.t; },
   nueva: d => nuevaObs(d.t),
   'nueva-item': d => { const i = S.recs.get(S.insp), it = ITEMS[d.n - 1], ok = respDe(i)[it.n] === 'c', p = it.tipo === 'personal'; nuevaObs(it.tipo, {cat: it.cat, item: it.n, insp: i.id, fecha: i.fecha, turno: i.turno, compromiso: ok || p ? i.fecha : addDays(i.fecha, 7), estado: ok || p ? 'cerrado' : 'abierto', ...(it.inc ? {incidencia: it.inc} : {})}); },
