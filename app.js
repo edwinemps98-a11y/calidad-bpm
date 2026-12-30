@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.10.0';
+const VERSION = '1.10.1';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -579,10 +579,17 @@ function tabla(d, y, cols, filas) {
   }
   return y;
 }
-function seccion(d, y, t, alto = 70) { if (y + alto > FIN) { d.nueva(); y = 30; } d.texto(M, y + 22, t, {tam: 12.5, neg: true, color: AZ}); return y + 31; }
+function seccion(d, y, t, alto = 105) { if (y + alto > FIN) { d.nueva(); y = 30; } d.texto(M, y + 22, t, {tam: 12.5, neg: true, color: AZ}); return y + 31; }
 function firmas(d, y) {
   if (y + 82 > FIN) { d.nueva(); y = 40; } y += 58;
   [[M + 20, 'Responsable de la inspección', S.cfg.inspector], [d.W - M - 210, 'Jefe / Supervisor de Calidad', S.cfg.jefe]].forEach(([x, t, n]) => { d.linea(x, y, x + 190, y, '#14242a', .8); d.texto(x + 95, y + 12, n || t, {tam: 9, neg: true, al: 'c'}); if (n) d.texto(x + 95, y + 23, t, {tam: 8, color: GR, al: 'c'}); });
+}
+/* Debajo de la tabla: qué cuentan los dos indicadores que van como «4 / 5». Una línea cada uno. */
+function explicaInd(d, y) {
+  [['Observaciones cerradas a tiempo:', 'de las que vencían en el periodo, cuántas se cerraron hasta su fecha de compromiso.'],
+    ['Observaciones que se repiten:', 'del total registrado, cuántas ya ocurrieron en los 30 días anteriores (mismo ítem y área, o misma persona y falta).']]
+    .forEach(([t, x]) => { y += 11; d.texto(M, y, t, {tam: 7.6, neg: true, color: GR}); d.texto(M + d.ancho(t + ' ', 7.6, true), y, x, {tam: 7.6, color: GR}); });
+  return y + 2;
 }
 async function informe(op) {
   const {a, b} = op, corte = b < hoyISO() ? b : hoyISO(), una = dias(a, b) === 6 && lunes(a) === a, per = `${una ? semTxt(a) + ', del ' : 'Del '}${fNum(a)} al ${fNum(b)}`;
@@ -603,7 +610,7 @@ async function informe(op) {
     d.texto(M, y + 3, `Comparado con el periodo anterior (${fNum(ev.pa)} al ${fNum(ev.pb)}). ${ev.det}`, {tam: 8.5, color: GR}); y += 11;
     if (ev.aviso) { d.texto(M, y + 3, ev.aviso, {tam: 8, color: COL.abierto}); y += 11; }
     y = tabla(d, y, [['Indicador', 243], ['Anterior', 80, 'c'], ['Actual', 80, 'c'], ['Resultado', 120.28, 'c']], ev.filas.map(f => [f.label, fmtInf(f, f.u, ev.ant), {t: fmtInf(f, f.v, ev.act), neg: true}, {t: f.r === 'sd' ? 'Sin comparación' : f.r === 'igual' ? 'Sin cambio' : f.r === 'mejora' ? 'Mejora' : 'Empeora', neg: true, color: f.r === 'mejora' ? COL.cerrado : f.r === 'empeora' ? COL.vencido : GR}]));
-    d.texto(M, y + 11, 'Cerradas a tiempo / las que vencían. Repetidas / total registrado. Mejora o empeora según el porcentaje.', {tam: 7.6, color: GR}); y += 12;
+    y = explicaInd(d, y);
     const barras = (t, par) => {
       if (!par.some(e => e.n)) return; y = seccion(d, y, t, 60 + par.length * 15); const W0 = 190;
       d.texto(M + 178, y, 'N°', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M - 45, y, '%', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M, y, '% acum.', {tam: 7.8, neg: true, color: GR, al: 'd'}); y += 5;
