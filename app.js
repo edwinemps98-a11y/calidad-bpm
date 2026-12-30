@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -105,7 +105,7 @@ const ITEMS = [
 
 /* ================= Estado y cálculos ================= */
 const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: ''};
-const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, pareto: 'bpm', insp: null, falta: false, urls: new Map(), instalable: null};
+const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, insp: null, falta: false, urls: new Map(), instalable: null};
 const guardarCfg = () => DB.set('cfg', S.cfg);
 let _obs = null, _rep = null, _sem = null;
 const invalidar = () => { _obs = _rep = _sem = null; };
@@ -125,11 +125,12 @@ function sueltasDe(iid, n) {
 }
 const obsItem = (iid, n) => [...obsDe(iid, n), ...sueltasDe(iid, n)].sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
 const itemPersonal = inc => inc === INCID[3] ? 1 : (ITEMS.find(it => it.inc && it.inc === inc) || {}).n;
-/* En el Pareto de BPM y PHS solo entra lo del personal que salió del checklist (igual que en el Excel). */
+/* Solo para exportar: la hoja «Observaciones» del Excel lleva lo de planta y lo del personal hallado en el checklist. */
 const enChecklist = o => o.clase !== 'personal' || !!o.insp || !!o.chk;
 /* Respuestas que valen: lo observado desde Inicio en la semana es «No cumple», aunque ya se haya corregido. i.resp guarda solo lo que se marcó a mano. */
 const respDe = i => { const x = {...(i.resp || {})}; if (i.pct == null) sueltasDe(i.id).forEach(o => { x[o.item] = 'nc'; }); return x; };
 const pctInsp = i => { if (i.pct != null) return i.pct; const v = Object.values(respDe(i)), c = v.filter(x => x === 'c').length, nc = v.filter(x => x === 'nc').length; return c + nc ? c / (c + nc) : null; };
+const dePlanta = o => o.clase !== 'personal';   // cada observación cuenta en un solo indicador: planta o personal
 const estado = o => o.estado === 'cerrado' ? 'cerrado' : o.compromiso && o.compromiso < hoyISO() ? 'vencido' : 'abierto';
 const EST = {abierto: 'Abierto', vencido: 'Vencido', cerrado: 'Cerrado'};
 const titulo = (o, oculto) => o.clase === 'personal' ? `${oculto ? 'Colaborador' : o.persona || 'Colaborador'}: ${o.incidencia}${o.desc ? '. ' + o.desc : ''}` : o.desc;
@@ -154,16 +155,16 @@ const entre = (l, a, b) => l.filter(r => r.fecha >= a && r.fecha <= b);
 function medir(a, b) {
   const os = entre(obs(), a, b), is = entre(listas(), a, b), hoy = hoyISO();
   const sems = l => new Set([...l, ...is.filter(i => i.pct == null)].map(r => semKey(r.fecha))).size;
-  const W = sems(os), Wb = sems(os.filter(enChecklist));   // semanas con registros; Wb = con checklist u observaciones de planta
+  const W = sems(os), Wb = sems(os.filter(dePlanta));   // semanas con registros; Wb = con checklist u observaciones de planta
   const venc = obs().filter(o => o.clase !== 'personal' && o.compromiso && o.compromiso > o.fecha && o.compromiso >= a && o.compromiso <= b && (o.compromiso < hoy || o.estado === 'cerrado'));
   const aT = venc.filter(o => o.estado === 'cerrado' && (!o.cierre || o.cierre <= o.compromiso)).length, nR = os.filter(o => repetidas().has(o.id)).length;
   return {W, n: os.length, frac: {tiempo: [aT, venc.length], rep: [nR, os.length]}, insps: is.length, cumpl: prom(is.map(pctInsp).filter(v => v != null)),
-    bpm: Wb ? os.filter(enChecklist).length / Wb : null, pers: W ? os.filter(o => o.clase === 'personal').length / W : null,
+    bpm: Wb ? os.filter(dePlanta).length / Wb : null, pers: W ? os.filter(o => o.clase === 'personal').length / W : null,
     tiempo: venc.length ? aT / venc.length : null,
     rep: os.length ? nR / os.length : null};
 }
 const INDIC = [
-  ['cumpl', 'Cumplimiento del checklist BPM', 1, 1], ['bpm', 'Observaciones de BPM y PHS por semana', -1, 0], ['pers', 'Observaciones del personal por semana', -1, 0],
+  ['cumpl', 'Cumplimiento del checklist BPM y PHS', 1, 1], ['bpm', 'Observaciones de planta por semana', -1, 0], ['pers', 'Observaciones de higiene del personal por semana', -1, 0],
   ['tiempo', 'Observaciones cerradas a tiempo', 1, 1], ['rep', 'Observaciones que se repiten', -1, 1]];
 /* Compara el periodo con el inmediatamente anterior de igual duración. */
 function evaluar(a, b) {
@@ -183,10 +184,9 @@ const fmtInd = (f, v) => v == null ? 's/d' : f.esPct ? pct(v) : v.toFixed(1);
 /* En el informe, estos dos van como cantidad: «11 / 32». */
 const fmtInf = (f, v, m) => v != null && m.frac[f.k] ? m.frac[f.k].join(' / ') : fmtInd(f, v);
 const cambio = f => f.r === 'sd' ? 'sin comparación' : f.r === 'igual' ? 'sin cambio' : `${f.v > f.u ? '▲' : '▼'} ${f.r === 'mejora' ? 'mejora' : 'empeora'}`;
-function paretoDe(lista, modo) {
-  const m = new Map(modo === 'bpm' ? CATS.map(c => [c, 0]) : []);
-  const l = lista.filter(o => modo === 'bpm' ? enChecklist(o) : o.clase === 'personal');
-  l.forEach(o => { const k = modo === 'bpm' ? o.cat : o.incidencia; m.set(k, (m.get(k) || 0) + 1); });
+/* Pareto global por categoría: planta y personal (este último en «Higiene del personal»). */
+function paretoDe(l) {
+  const m = new Map(CATS.map(c => [c, 0])); l.forEach(o => m.set(o.cat, (m.get(o.cat) || 0) + 1));
   let ac = 0; return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => { ac += n; return {k, n, p: l.length ? n / l.length : 0, ac: l.length ? ac / l.length : 0}; });
 }
 function semanasBpm(max, hasta = '9999') {
@@ -350,17 +350,17 @@ function gMeses(d, meta) {
   <line x1="0" x2="${W}" y1="${y(meta)}" y2="${y(meta)}" stroke="#566870" stroke-width="1.500" stroke-dasharray="5 4"/></svg>`;
 }
 function vKpi() {
-  const b = hoyISO(), a = addDays(b, -S.sems * 7 + 1), ev = evaluar(a, b), os = entre(obs(), a, b), par = paretoDe(os, S.pareto), tot = par.reduce((s, e) => s + e.n, 0), sem = semanasBpm(8), mes = mesesPersonal();
+  const b = hoyISO(), a = addDays(b, -S.sems * 7 + 1), ev = evaluar(a, b), os = entre(obs(), a, b), par = paretoDe(os), tot = par.reduce((s, e) => s + e.n, 0), sem = semanasBpm(8), mes = mesesPersonal();
   const zonas = new Map(); os.filter(o => o.clase !== 'personal' && o.area).forEach(o => zonas.set(o.area, (zonas.get(o.area) || 0) + 1));
   return `${cab('¿Estamos mejorando?', `${fCorta(a)} al ${fCorta(b)}, frente a ${fCorta(ev.pa)} al ${fCorta(ev.pb)}`)}
   <div class="seg">${[[4, '4 semanas'], [13, '3 meses'], [26, '6 meses']].map(([n, t]) => `<button class="${S.sems === n ? 'on' : ''}" data-act="sems" data-v="${n}">${t}</button>`).join('')}</div>
   <div class="ver ${ev.res}"><b>${ev.tit}</b><p>${ev.det}${ev.aviso ? ' ' + ev.aviso : ''}</p></div>
   <div class="card"><h3>Indicadores</h3>${ev.filas.map(f => `<div class="ind"><strong>${f.label}</strong><span class="v">${fmtInd(f, f.v)}</span><small>antes ${fmtInd(f, f.u)}${f.k === 'cumpl' ? `, meta ${S.cfg.metaBpm}%` : ''}</small><em class="${f.r}">${cambio(f)}</em></div>`).join('')}</div>
-  <div class="card"><h3>Pareto de observaciones</h3><div class="seg" style="margin:8px 0"><button class="${S.pareto === 'bpm' ? 'on' : ''}" data-act="pareto" data-v="bpm">BPM y PHS</button><button class="${S.pareto === 'pers' ? 'on' : ''}" data-act="pareto" data-v="pers">Personal</button></div>
+  <div class="card"><h3>Pareto de BPM y PHS</h3>
   ${tot ? `<div class="ley"><span><i style="background:#1f7f97"></i>% individual</span><span><i class="l" style="background:#c07a00"></i>% acumulado</span></div>${gPareto(par)}<p class="lee" id="lee-par">${esc(par[0].k)}: ${par[0].n} de ${tot} (${pct(par[0].p)})</p>
   <details><summary>Ver tabla</summary><table class="t"><tr><th>Categoría</th><th>N°</th><th>%</th><th>% acum.</th></tr>${par.map(e => `<tr><td>${esc(e.k)}</td><td>${e.n}</td><td>${pct(e.p)}</td><td>${pct(e.ac)}</td></tr>`).join('')}</table></details>` : '<p class="ayuda">Sin observaciones en este periodo.</p>'}</div>
   <div class="card"><h3>Cumplimiento por semana</h3>${sem.length ? `<div class="ley"><span><i class="l" style="background:#566870"></i>Meta ${S.cfg.metaBpm}%</span></div>${gSemanas(sem, S.cfg.metaBpm / 100)}<p class="lee" id="lee-sem">Toca una semana para ver su valor</p>` : '<p class="ayuda">Aparecerá al terminar tu primera inspección.</p>'}</div>
-  <div class="card"><h3>BPM del personal por mes</h3><div class="ley"><span><i class="l" style="background:#566870"></i>Meta: máximo ${S.cfg.metaPers}</span><span>s/d: sin registros</span></div>${gMeses(mes, S.cfg.metaPers)}</div>
+  <div class="card"><h3>Higiene del personal por mes</h3><div class="ley"><span><i class="l" style="background:#566870"></i>Meta: máximo ${S.cfg.metaPers}</span><span>s/d: sin registros</span></div>${gMeses(mes, S.cfg.metaPers)}</div>
   ${zonas.size ? `<div class="card"><h3>Áreas con más observaciones</h3><table class="t">${[...zonas].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([k, n]) => `<tr><td>${esc(k)}</td><td>${n}</td></tr>`).join('')}</table></div>` : ''}
   <button class="btn pri" data-act="informe">Generar informe PDF</button>
   <p class="ayuda">«Se repiten»: la misma persona con la misma incidencia, o el mismo ítem del checklist en la misma área, dentro de 30 días. Los promedios por semana solo cuentan semanas con registros.</p>`;
@@ -373,7 +373,7 @@ function vAjustes() {
     <label class="campo"><span>Planta</span><input id="c-planta" value="${esc(c.planta)}"></label>
     <label class="campo"><span>Responsable de la inspección</span><input id="c-inspector" value="${esc(c.inspector)}" autocapitalize="words"></label>
     <label class="campo"><span>Jefe o supervisor de Calidad (opcional)</span><input id="c-jefe" value="${esc(c.jefe)}" autocapitalize="words"></label></div>
-  <div class="card"><h3>Metas</h3><div class="dos" style="margin-top:8px"><label class="campo"><span>Cumplimiento BPM (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
+  <div class="card"><h3>Metas</h3><div class="dos" style="margin-top:8px"><label class="campo"><span>Checklist BPM y PHS (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
     <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div></div>
   <div class="card"><h3>Áreas de la planta</h3><p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7">${esc(c.areas.join('\n'))}</textarea></div>
   <button class="btn pri" data-act="cfg-guardar">Guardar ajustes</button>
@@ -592,7 +592,7 @@ async function informe(op) {
   const num = new Map([...gen, ...per2, ...ant].map((o, i) => [o.id, i + 1])), ev = evaluar(a, b), ab = os.filter(o => o.estado !== 'cerrado'), meta = S.cfg.metaBpm / 100;
   encabezado(d, 'Informe de observaciones de calidad', per + (S.cfg.inspector ? `. Responsable: ${S.cfg.inspector}` : '')); let y = 98;
   const c = ev.act.cumpl, tw = (d.W - 2 * M - 24) / 4;
-  [['Cumplimiento BPM', c == null ? 's/d' : pct(c), c == null ? 'sin inspecciones' : `${c >= meta ? 'Cumple' : 'No cumple'} la meta (${S.cfg.metaBpm}%)`, c == null ? '' : c >= meta ? COL.cerrado : COL.vencido],
+  [['Cumplimiento BPM y PHS', c == null ? 's/d' : pct(c), c == null ? 'sin inspecciones' : `${c >= meta ? 'Cumple' : 'No cumple'} la meta (${S.cfg.metaBpm}%)`, c == null ? '' : c >= meta ? COL.cerrado : COL.vencido],
     ['Observaciones', os.length, `${gen.length} de planta, ${per2.length} del personal`, ''], ['Cerradas', os.length - ab.length, os.length ? pct((os.length - ab.length) / os.length) + ' del periodo' : '', COL.cerrado],
     ['Por cerrar', ab.length + ant.length, op.ant ? `${ant.length} de fechas anteriores` : 'del periodo', ab.length + ant.length ? COL.vencido : '']].forEach(([t, v, s, col], i) => {
     const x = M + i * (tw + 8); d.caja(x, y, tw, 58, '#ffffff', LN); d.texto(x + 8, y + 14, t, {tam: 8.5, color: GR}); d.texto(x + 8, y + 36, String(v), {tam: 18, neg: true, color: col || '#14242a'}); d.texto(x + 8, y + 50, s, {tam: 7.4, color: GR}); });
@@ -608,7 +608,7 @@ async function informe(op) {
       d.texto(M + 178, y, 'N°', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M - 45, y, '%', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M, y, '% acum.', {tam: 7.8, neg: true, color: GR, al: 'd'}); y += 5;
       const mx = par[0].p; par.forEach(e => { d.texto(M, y + 9, e.k, {tam: 8.3}); d.texto(M + 178, y + 9, String(e.n), {tam: 8.3, neg: true, al: 'd'}); if (e.n) d.caja(M + W0, y + 2, e.p / mx * (d.W - 2 * M - W0 - 95), 9, '#1f7f97'); d.texto(d.W - M - 45, y + 9, pct(e.p), {tam: 8.3, al: 'd'}); d.texto(d.W - M, y + 9, pct(e.ac), {tam: 8.3, al: 'd'}); y += 15; });
     };
-    barras('Pareto de BPM y PHS', paretoDe(os, 'bpm')); if (op.pers) barras('Pareto del personal', paretoDe(os, 'pers'));
+    barras(`Pareto de BPM y PHS${op.pers ? '' : ' (sin las del personal)'}`, paretoDe(os));
     const sem = semanasBpm(12, corte);
     if (sem.length > 1) {
       y = seccion(d, y, 'Cumplimiento del checklist por semana', 140); const H = 78, y0 = y + H + 6, w = (d.W - 2 * M - 70) / sem.length;
@@ -709,7 +709,7 @@ const irA = (v, extra) => { S.view = v; S.max = 40; Object.assign(S, extra || {}
 const abrirInsp = id => { S.insp = id; S.falta = false; if (S.view !== 'insp') history.pushState({insp: 1}, ''); irA('insp'); };
 const ACC = {
   nav: d => irA(d.v), 'ir-obs': d => irA('obs', {filtro: d.v, cat: '', q: ''}), cerrar: () => cerrarHoja(),
-  filtro: d => irA('obs', {filtro: d.v}), mas: () => { S.max += 40; render(); }, sems: d => { S.sems = +d.v; render(); }, pareto: d => { S.pareto = d.v; render(); },
+  filtro: d => irA('obs', {filtro: d.v}), mas: () => { S.max += 40; render(); }, sems: d => { S.sems = +d.v; render(); },
   lee: d => { $('#' + d.g).textContent = d.t; },
   nueva: d => nuevaObs(d.t),
   'nueva-item': d => { const i = S.recs.get(S.insp), it = ITEMS[d.n - 1], ok = respDe(i)[it.n] === 'c', p = it.tipo === 'personal'; nuevaObs(it.tipo, {cat: it.cat, item: it.n, insp: i.id, fecha: i.fecha, turno: i.turno, compromiso: ok || p ? i.fecha : addDays(i.fecha, 7), estado: ok || p ? 'cerrado' : 'abierto', ...(it.inc ? {incidencia: it.inc} : {})}); },
