@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.7.1';
+const VERSION = '1.8.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -134,13 +134,14 @@ const estado = o => o.estado === 'cerrado' ? 'cerrado' : o.compromiso && o.compr
 const EST = {abierto: 'Abierto', vencido: 'Vencido', cerrado: 'Cerrado'};
 const titulo = (o, oculto) => o.clase === 'personal' ? `${oculto ? 'Colaborador' : o.persona || 'Colaborador'}: ${o.incidencia}${o.desc ? '. ' + o.desc : ''}` : o.desc;
 const clavePersona = n => norm(n).split(' ').sort().join(' ');
-/* Reincidencia: la misma persona con la misma incidencia, o el mismo tipo en la misma área, dentro de los 30 días anteriores. */
+/* Reincidencia: la misma persona con la misma incidencia, o el mismo ítem del checklist en la misma área, dentro de los 30 días anteriores.
+   Sin ítem (antiguas o «No corresponde») se compara el tipo. Sin área solo cuentan registros y FIFO. */
 function repetidas() {
   if (_rep) return _rep;
   const ult = new Map(); _rep = new Set();
   for (const o of obs().slice().reverse()) {
     let k = o.clase === 'personal' ? (o.persona ? 'p|' + clavePersona(o.persona) + '|' + o.incidencia : '')
-      : o.area || ['registros', 'fifo'].includes(o.clase) ? 'o|' + o.clase + '|' + norm(o.area) : '';
+      : o.area || ['registros', 'fifo'].includes(o.item ? ITEMS[o.item - 1].tipo : o.clase) ? (o.item ? 'i|' + o.item : 'o|' + o.clase) + '|' + norm(o.area) : '';
     if (!k) continue;
     const a = ult.get(k); if (a && a !== o.fecha && dias(a, o.fecha) <= 30) _rep.add(o.id);
     ult.set(k, o.fecha);
@@ -155,10 +156,11 @@ function medir(a, b) {
   const sems = l => new Set([...l, ...is.filter(i => i.pct == null)].map(r => semKey(r.fecha))).size;
   const W = sems(os), Wb = sems(os.filter(enChecklist));   // semanas con registros; Wb = con checklist u observaciones de planta
   const venc = obs().filter(o => o.clase !== 'personal' && o.compromiso && o.compromiso > o.fecha && o.compromiso >= a && o.compromiso <= b && (o.compromiso < hoy || o.estado === 'cerrado'));
-  return {W, n: os.length, insps: is.length, cumpl: prom(is.map(pctInsp).filter(v => v != null)),
+  const aT = venc.filter(o => o.estado === 'cerrado' && (!o.cierre || o.cierre <= o.compromiso)).length, nR = os.filter(o => repetidas().has(o.id)).length;
+  return {W, n: os.length, frac: {tiempo: [aT, venc.length], rep: [nR, os.length]}, insps: is.length, cumpl: prom(is.map(pctInsp).filter(v => v != null)),
     bpm: Wb ? os.filter(enChecklist).length / Wb : null, pers: W ? os.filter(o => o.clase === 'personal').length / W : null,
-    tiempo: venc.length ? venc.filter(o => o.estado === 'cerrado' && (!o.cierre || o.cierre <= o.compromiso)).length / venc.length : null,
-    rep: os.length ? os.filter(o => repetidas().has(o.id)).length / os.length : null};
+    tiempo: venc.length ? aT / venc.length : null,
+    rep: os.length ? nR / os.length : null};
 }
 const INDIC = [
   ['cumpl', 'Cumplimiento del checklist BPM', 1, 1], ['bpm', 'Observaciones de BPM y PHS por semana', -1, 0], ['pers', 'Observaciones del personal por semana', -1, 0],
@@ -178,6 +180,8 @@ function evaluar(a, b) {
     det: t ? `De ${t} indicadores comparables, ${m} ${m === 1 ? 'mejora' : 'mejoran'} y ${e} ${e === 1 ? 'empeora' : 'empeoran'}.` : 'Se necesitan registros en este periodo y en el anterior.'};
 }
 const fmtInd = (f, v) => v == null ? 's/d' : f.esPct ? pct(v) : v.toFixed(1);
+/* En el informe, estos dos van como cantidad: «11 / 32». */
+const fmtInf = (f, v, m) => v != null && m.frac[f.k] ? m.frac[f.k].join(' / ') : fmtInd(f, v);
 const cambio = f => f.r === 'sd' ? 'sin comparación' : f.r === 'igual' ? 'sin cambio' : `${f.v > f.u ? '▲' : '▼'} ${f.r === 'mejora' ? 'mejora' : 'empeora'}`;
 function paretoDe(lista, modo) {
   const m = new Map(modo === 'bpm' ? CATS.map(c => [c, 0]) : []);
@@ -359,7 +363,7 @@ function vKpi() {
   <div class="card"><h3>BPM del personal por mes</h3><div class="ley"><span><i class="l" style="background:#566870"></i>Meta: máximo ${S.cfg.metaPers}</span><span>s/d: sin registros</span></div>${gMeses(mes, S.cfg.metaPers)}</div>
   ${zonas.size ? `<div class="card"><h3>Áreas con más observaciones</h3><table class="t">${[...zonas].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([k, n]) => `<tr><td>${esc(k)}</td><td>${n}</td></tr>`).join('')}</table></div>` : ''}
   <button class="btn pri" data-act="informe">Generar informe PDF</button>
-  <p class="ayuda">«Se repiten»: la misma persona con la misma incidencia, o el mismo tipo de problema en la misma área, dentro de 30 días. Los promedios por semana solo cuentan semanas con registros.</p>`;
+  <p class="ayuda">«Se repiten»: la misma persona con la misma incidencia, o el mismo ítem del checklist en la misma área, dentro de 30 días. Los promedios por semana solo cuentan semanas con registros.</p>`;
 }
 
 function vAjustes() {
@@ -597,7 +601,8 @@ async function informe(op) {
     y = seccion(d, y, `¿Estamos mejorando? ${ev.tit}`, 170);
     d.texto(M, y + 3, `Comparado con el periodo anterior (${fNum(ev.pa)} al ${fNum(ev.pb)}). ${ev.det}`, {tam: 8.5, color: GR}); y += 11;
     if (ev.aviso) { d.texto(M, y + 3, ev.aviso, {tam: 8, color: COL.abierto}); y += 11; }
-    y = tabla(d, y, [['Indicador', 243], ['Anterior', 80, 'c'], ['Actual', 80, 'c'], ['Resultado', 120.28, 'c']], ev.filas.map(f => [f.label, fmtInd(f, f.u), {t: fmtInd(f, f.v), neg: true}, {t: f.r === 'sd' ? 'Sin comparación' : f.r === 'igual' ? 'Sin cambio' : f.r === 'mejora' ? 'Mejora' : 'Empeora', neg: true, color: f.r === 'mejora' ? COL.cerrado : f.r === 'empeora' ? COL.vencido : GR}]));
+    y = tabla(d, y, [['Indicador', 243], ['Anterior', 80, 'c'], ['Actual', 80, 'c'], ['Resultado', 120.28, 'c']], ev.filas.map(f => [f.label, fmtInf(f, f.u, ev.ant), {t: fmtInf(f, f.v, ev.act), neg: true}, {t: f.r === 'sd' ? 'Sin comparación' : f.r === 'igual' ? 'Sin cambio' : f.r === 'mejora' ? 'Mejora' : 'Empeora', neg: true, color: f.r === 'mejora' ? COL.cerrado : f.r === 'empeora' ? COL.vencido : GR}]));
+    d.texto(M, y + 11, 'Cerradas a tiempo / las que vencían. Repetidas / total registrado. Mejora o empeora según el porcentaje.', {tam: 7.6, color: GR}); y += 12;
     const barras = (t, par) => {
       if (!par.some(e => e.n)) return; y = seccion(d, y, t, 60 + par.length * 15); const W0 = 190;
       d.texto(M + 178, y, 'N°', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M - 45, y, '%', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M, y, '% acum.', {tam: 7.8, neg: true, color: GR, al: 'd'}); y += 5;
