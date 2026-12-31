@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.10.1';
+const VERSION = '1.11.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -136,16 +136,18 @@ const EST = {abierto: 'Abierto', vencido: 'Vencido', cerrado: 'Cerrado'};
 const titulo = (o, oculto) => o.clase === 'personal' ? `${oculto ? 'Colaborador' : o.persona || 'Colaborador'}: ${o.incidencia}${o.desc ? '. ' + o.desc : ''}` : o.desc;
 const clavePersona = n => norm(n).split(' ').sort().join(' ');
 /* Reincidencia: la misma persona con la misma incidencia, o el mismo ítem del checklist en la misma área, dentro de los 30 días anteriores.
-   Sin ítem (antiguas o «No corresponde») se compara el tipo. Sin área solo cuentan registros y FIFO. */
+   Sin ítem (antiguas o «No corresponde») se compara el tipo. Sin área solo cuentan registros y FIFO.
+   Devuelve id → qué vez es dentro de esos 30 días (2 = hubo una antes); un mismo día cuenta una sola vez. */
 function repetidas() {
   if (_rep) return _rep;
-  const ult = new Map(); _rep = new Set();
+  const ult = new Map(); _rep = new Map();
   for (const o of obs().slice().reverse()) {
     let k = o.clase === 'personal' ? (o.persona ? 'p|' + clavePersona(o.persona) + '|' + o.incidencia : '')
       : o.area || ['registros', 'fifo'].includes(o.item ? ITEMS[o.item - 1].tipo : o.clase) ? (o.item ? 'i|' + o.item : 'o|' + o.clase) + '|' + norm(o.area) : '';
     if (!k) continue;
-    const a = ult.get(k); if (a && a !== o.fecha && dias(a, o.fecha) <= 30) _rep.add(o.id);
-    ult.set(k, o.fecha);
+    const f = ult.get(k) || new Set(); ult.set(k, f);
+    const n = [...f].filter(a => a !== o.fecha && dias(a, o.fecha) <= 30).length; if (n) _rep.set(o.id, n + 1);
+    f.add(o.fecha);
   }
   return _rep;
 }
@@ -158,7 +160,7 @@ function medir(a, b) {
   const W = sems(os), Wb = sems(os.filter(dePlanta));   // semanas con registros; Wb = con checklist u observaciones de planta
   const venc = obs().filter(o => o.clase !== 'personal' && o.compromiso && o.compromiso > o.fecha && o.compromiso >= a && o.compromiso <= b && (o.compromiso < hoy || o.estado === 'cerrado'));
   const aT = venc.filter(o => o.estado === 'cerrado' && (!o.cierre || o.cierre <= o.compromiso)).length, nR = os.filter(o => repetidas().has(o.id)).length;
-  return {W, n: os.length, frac: {tiempo: [aT, venc.length], rep: [nR, os.length]}, insps: is.length, cumpl: prom(is.map(pctInsp).filter(v => v != null)),
+  return {W, venc, n: os.length, frac: {tiempo: [aT, venc.length], rep: [nR, os.length]}, insps: is.length, cumpl: prom(is.map(pctInsp).filter(v => v != null)),
     bpm: Wb ? os.filter(dePlanta).length / Wb : null, pers: W ? os.filter(o => o.clase === 'personal').length / W : null,
     tiempo: venc.length ? aT / venc.length : null,
     rep: os.length ? nR / os.length : null};
@@ -567,12 +569,12 @@ function tabla(d, y, cols, filas) {
   if (y + 60 > FIN) { d.nueva(); y = 44; } cabeza();
   for (const f of filas) {
     if (f.grupo) { if (y + 40 > FIN) { d.nueva(); y = 44; cabeza(); } d.caja(M, y, d.W - 2 * M, 16, '#f2f5f6'); d.texto(M + 4, y + 11, f.grupo, {tam: 8.2, neg: true}); y += 16; continue; }
-    let cel = f.map((v, i) => { const o = v && typeof v === 'object' ? v : {t: v}; return {...o, l: d.lineas(o.t, T, o.neg, cols[i][1] - 8)}; });
+    let cel = f.map((v, i) => { const o = v && typeof v === 'object' ? v : {t: v}; return {...o, l: [...d.lineas(o.t, T, o.neg, cols[i][1] - 8), ...(o.tag ? [o.tag] : [])]}; });
     while (cel) {
       const tot = Math.max(...cel.map(c => c.l.length));
       if (y + Math.min(tot, 4) * L + 7 > FIN) { d.nueva(); y = 44; cabeza(); }
       const caben = Math.max(1, Math.floor((FIN - y - 7) / L)), n = Math.min(tot, caben); let x = M;
-      cel.forEach((c, i) => { const a = cols[i][2] || 'i'; c.l.slice(0, n).forEach((t, j) => d.texto(a === 'i' ? x + 4 : x + cols[i][1] / 2, y + 11 + j * L, t, {tam: T, neg: c.neg, color: c.color, al: a})); x += cols[i][1]; });
+      cel.forEach((c, i) => { const a = cols[i][2] || 'i'; c.l.slice(0, n).forEach((t, j) => t.tag ? (d.caja(x + 4, y + 4 + j * L, d.ancho(t.tag, 7.2, true) + 8, 10.5, t.f), d.texto(x + 8, y + 11.8 + j * L, t.tag, {tam: 7.2, neg: true, color: t.c})) : d.texto(a === 'i' ? x + 4 : x + cols[i][1] / 2, y + 11 + j * L, t, {tam: T, neg: c.neg, color: c.color, al: a})); x += cols[i][1]; });
       y += n * L + 7; d.linea(M, y, d.W - M, y, LN);
       cel = tot > n ? cel.map(c => ({...c, l: c.l.slice(n)})) : null;
     }
@@ -584,12 +586,22 @@ function firmas(d, y) {
   if (y + 82 > FIN) { d.nueva(); y = 40; } y += 58;
   [[M + 20, 'Responsable de la inspección', S.cfg.inspector], [d.W - M - 210, 'Jefe / Supervisor de Calidad', S.cfg.jefe]].forEach(([x, t, n]) => { d.linea(x, y, x + 190, y, '#14242a', .8); d.texto(x + 95, y + 12, n || t, {tam: 9, neg: true, al: 'c'}); if (n) d.texto(x + 95, y + 23, t, {tam: 8, color: GR, al: 'c'}); });
 }
-/* Debajo de la tabla: qué cuentan los dos indicadores que van como «4 / 5». Una línea cada uno. */
-function explicaInd(d, y) {
-  [['Observaciones cerradas a tiempo:', 'de las que vencían en el periodo, cuántas se cerraron hasta su fecha de compromiso.'],
-    ['Observaciones que se repiten:', 'del total registrado, cuántas ya ocurrieron en los 30 días anteriores (mismo ítem y área, o misma persona y falta).']]
-    .forEach(([t, x]) => { y += 11; d.texto(M, y, t, {tam: 7.6, neg: true, color: GR}); d.texto(M + d.ancho(t + ' ', 7.6, true), y, x, {tam: 7.6, color: GR}); });
-  return y + 2;
+/* Nota del informe: de qué semanas son las que vencían en el periodo y cómo terminaron. */
+function notaTiempo(m) {
+  const v = m.venc, [t, n] = m.frac.tiempo; if (!n) return '';
+  const sin = v.filter(o => o.estado !== 'cerrado').length, tarde = n - t - sin, sem = new Map();
+  v.slice().sort((p, q) => p.fecha.localeCompare(q.fecha)).forEach(o => { const k = semTxt(o.fecha); sem.set(k, (sem.get(k) || 0) + 1); });
+  const k = [...sem], de = k.length === 1 ? `de la semana ${k[0][0]}` : k.length < 4 ? `de las semanas ${k.map(([x, c]) => `${x} (${c})`).join(', ').replace(/, ([^,]*)$/, ' y $1')}` : `de las semanas ${k[0][0]} a ${k[k.length - 1][0]}`;
+  const f = [t && `${t} se ${t > 1 ? 'cerraron' : 'cerró'} a tiempo`, tarde && (t ? `${tarde} tarde` : `${tarde} se ${tarde > 1 ? 'cerraron' : 'cerró'} tarde`), sin && `${sin} no se ${sin > 1 ? 'cerraron' : 'cerró'}`].filter(Boolean);
+  return `de ${n} ${n > 1 ? 'observaciones' : 'observación'} ${de} que vencían en el periodo, ${f.join(', ').replace(/, ([^,]*)$/, ' y $1')}.`;
+}
+/* Debajo de la tabla: la nota (*) que explica el «4 / 5» de «Observaciones cerradas a tiempo». */
+function pieInd(d, y, ev) {
+  const nota = notaTiempo(ev.act); if (!nota) return y + 2;
+  const T = 7.7, t = `(*) Observaciones cerradas a tiempo, ${ev.act.frac.tiempo.join(' / ')}: `, w = d.ancho(t, T, true), W = d.W - 2 * M, l1 = d.lineas(nota, T, false, W - w)[0];
+  d.texto(M, y + 12, t, {tam: T, neg: true}); d.texto(M + w, y + 12, l1, {tam: T}); y += 12;
+  const resto = nota.slice(l1.length).trim(); if (resto) d.lineas(resto, T, false, W).forEach(l => { y += 10.5; d.texto(M, y, l, {tam: T}); });
+  return y + 3;
 }
 async function informe(op) {
   const {a, b} = op, corte = b < hoyISO() ? b : hoyISO(), una = dias(a, b) === 6 && lunes(a) === a, per = `${una ? semTxt(a) + ', del ' : 'Del '}${fNum(a)} al ${fNum(b)}`;
@@ -609,8 +621,8 @@ async function informe(op) {
     y = seccion(d, y, `¿Estamos mejorando? ${ev.tit}`, 170);
     d.texto(M, y + 3, `Comparado con el periodo anterior (${fNum(ev.pa)} al ${fNum(ev.pb)}). ${ev.det}`, {tam: 8.5, color: GR}); y += 11;
     if (ev.aviso) { d.texto(M, y + 3, ev.aviso, {tam: 8, color: COL.abierto}); y += 11; }
-    y = tabla(d, y, [['Indicador', 243], ['Anterior', 80, 'c'], ['Actual', 80, 'c'], ['Resultado', 120.28, 'c']], ev.filas.map(f => [f.label, fmtInf(f, f.u, ev.ant), {t: fmtInf(f, f.v, ev.act), neg: true}, {t: f.r === 'sd' ? 'Sin comparación' : f.r === 'igual' ? 'Sin cambio' : f.r === 'mejora' ? 'Mejora' : 'Empeora', neg: true, color: f.r === 'mejora' ? COL.cerrado : f.r === 'empeora' ? COL.vencido : GR}]));
-    y = explicaInd(d, y);
+    y = tabla(d, y, [['Indicador', 243], ['Anterior', 80, 'c'], ['Actual', 80, 'c'], ['Resultado', 120.28, 'c']], ev.filas.map(f => [f.label + (f.k === 'tiempo' && ev.act.frac.tiempo[1] ? ' (*)' : ''), fmtInf(f, f.u, ev.ant), {t: fmtInf(f, f.v, ev.act), neg: true}, {t: f.r === 'sd' ? 'Sin comparación' : f.r === 'igual' ? 'Sin cambio' : f.r === 'mejora' ? 'Mejora' : 'Empeora', neg: true, color: f.r === 'mejora' ? COL.cerrado : f.r === 'empeora' ? COL.vencido : GR}]));
+    y = pieInd(d, y, ev);
     const barras = (t, par) => {
       if (!par.some(e => e.n)) return; y = seccion(d, y, t, 60 + par.length * 15); const W0 = 190;
       d.texto(M + 178, y, 'N°', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M - 45, y, '%', {tam: 7.8, neg: true, color: GR, al: 'd'}); d.texto(d.W - M, y, '% acum.', {tam: 7.8, neg: true, color: GR, al: 'd'}); y += 5;
@@ -625,7 +637,8 @@ async function informe(op) {
     }
   }
   const cols = [['N°', 24, 'c'], ['Fecha', 50], ['Categoría y área', 98], ['Observación', 181], ['Responsable', 66], ['Compromiso', 54], ['Estado', 50.28]];
-  const fil = o => { const e = estado(o); return [num.get(o.id), `${fNum(o.fecha)}\n${semTxt(o.fecha)}`, o.cat + (o.area ? '\n' + o.area : ''), titulo(o, op.ocultar) + (o.accion ? `\nAcción: ${o.accion}` : ''), o.resp || '-', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso), {t: EST[e] + (e === 'cerrado' && o.cierre && o.cierre !== o.fecha ? '\n' + fNum(o.cierre) : ''), neg: true, color: COL[e]}]; };
+  const rep = o => { const v = repetidas().get(o.id); return v && {tag: `Se repite: ${v}.ª vez en 30 días`, ...(v > 2 ? {f: '#fbe3e1', c: '#b3261e'} : {f: '#fdf1d8', c: '#8a5a00'})}; };
+  const fil = o => { const e = estado(o); return [num.get(o.id), `${fNum(o.fecha)}\n${semTxt(o.fecha)}`, o.cat + (o.area ? '\n' + o.area : ''), {t: titulo(o, op.ocultar) + (o.accion ? `\nAcción: ${o.accion}` : ''), tag: rep(o)}, o.resp || '-', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso), {t: EST[e] + (e === 'cerrado' && o.cierre && o.cierre !== o.fecha ? '\n' + fNum(o.cierre) : ''), neg: true, color: COL[e]}]; };
   y = seccion(d, y, 'Observaciones del periodo');
   if (gen.length) y = tabla(d, y, cols, gen.map(fil)); else { d.texto(M, y + 6, 'No se registraron observaciones de planta en este periodo.', {tam: 9, color: GR}); y += 12; }
   if (per2.length) { y = seccion(d, y, 'Observaciones del personal'); y = tabla(d, y, cols, per2.map(fil)); }
