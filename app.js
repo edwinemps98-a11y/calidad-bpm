@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB) y en la cuenta de Google del administrador, que decide quién puede usar la app. */
 'use strict';
-const VERSION = '1.14.1';
+const VERSION = '1.15.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -97,7 +97,9 @@ const INCID = ['Uniforme sucio', 'Presencia de barba y/o bigote', 'Uñas sucias 
   'Uso de joyas, reloj u objetos personales', 'Lavado incorrecto de manos y/o botas', 'Síntomas visibles de enfermedad', 'Uso de celular o consumo de alimentos'];
 const AREAS_P = ['Producción', 'Almacén', 'Service', 'Mantenimiento', 'Otra'];
 const AREAS = ['Sala de producción', 'Tamizado', 'Estación previa', 'Cámara de refrigeración', 'Cámara de congelación', 'Lavado de bandejas', 'Bandejas sucias', 'Secado de bandejas', 'Almacén de secos', 'Vestuarios y baños', 'Pasadizo', 'Recepción y despacho', 'Cuarto de desechos'];
-/* Checklist de BPM y PHS (38 ítems): [categoría, texto, tipo de observación, incidencia sugerida] */
+const TIPO_CAT = ['personal', 'limpieza', 'infra', 'equipos', 'proceso', 'plagas'];
+/* Checklist original de BPM y PHS (38 ítems): [categoría, texto, tipo de observación, incidencia sugerida].
+   No cambiar ni reordenar: los checklists sin lista propia usan esta. Los cambios del administrador van en S.cfg.items. */
 const ITEMS = [
   [0, 'Personal con uniforme completo, limpio y en buen estado', 'personal', 0], [0, 'Cabello completamente protegido', 'personal', 4], [0, 'Uñas cortas, limpias y sin esmalte', 'personal', 2],
   [0, 'Ausencia de barba y/o bigote', 'personal', 1], [0, 'Personal sin joyas, relojes ni objetos personales', 'personal', 5], [0, 'Limpieza correcta de manos y botas', 'personal', 6],
@@ -110,12 +112,35 @@ const ITEMS = [
   [4, 'Materias primas identificadas y dentro de su vida útil'], [4, 'Temperaturas y pesos del proceso dentro de los parámetros establecidos'], [4, 'Productos protegidos durante la elaboración'], [4, 'Cumplimiento del sistema FIFO', 'fifo'],
   [4, 'Alérgenos identificados y controlados'], [4, 'Registros de procesos completos y actualizados', 'registros'], [4, 'Ausencia de riesgo de contaminación cruzada'],
   [5, 'Ausencia de plagas o evidencias de su presencia'], [5, 'Trampas y dispositivos de control en condiciones adecuadas'], [5, 'Cumplimiento del programa de control de plagas'], [5, 'Contenedores de residuos limpios, identificados y con tapa'], [5, 'Residuos retirados oportunamente de las áreas'],
-].map(([c, t, tipo, inc], i) => ({n: i + 1, c, cat: CATS[c], t, tipo: tipo || ['personal', 'limpieza', 'infra', 'equipos', 'proceso', 'plagas'][c], inc: inc == null ? '' : INCID[inc]}));
+].map(([c, t, tipo, inc], i) => ({n: i + 1, num: i + 1, c, cat: CATS[c], t, tipo: tipo || TIPO_CAT[c], inc: inc == null ? '' : INCID[inc]}));
 
 /* ================= Estado y cálculos ================= */
-const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: ''};
+const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: '', items: null};
 const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, pareto: 'bpm', insp: null, falta: false, urls: new Map(), instalable: null};
 const guardarCfg = () => { if (N && esAdmin() && !igual(recCfg(), N.cfg)) { if (!('cfg' in N.pend)) N.pend.cfg = N.v.cfg ? N.cfg : null; N.cfg = recCfg(); pronto(); } return DB.lote(); };
+/* Ítems del checklist. n identifica al ítem para siempre; num es su número en la lista, que cambia con el orden.
+   S.cfg.items guarda solo lo cambiado: {n: {t: texto, c: categoría, o: orden, off: fecha en que se retiró, inc: incidencia}}. Siempre se reemplaza, nunca se modifica.
+   Cada checklist nuevo guarda su propia lista en i.items ([n, categoría, texto]), así los anteriores no cambian. */
+let _it = null;
+function itemsTodos() {
+  const x = S.cfg.items || ITEMS; if (_it && _it.x === x) return _it.l;
+  const m = S.cfg.items || {}, l = ITEMS.map(it => ({...it, o: it.n, off: '', ...m[it.n]}));
+  for (const k in m) if (+k > ITEMS.length && CATS[m[k].c] && m[k].t) l.push({n: +k, tipo: TIPO_CAT[m[k].c], inc: '', off: '', o: +k, ...m[k], cat: CATS[m[k].c], nuevo: true});
+  l.sort((a, b) => a.c - b.c || a.o - b.o || a.n - b.n); let i = 0; l.forEach(it => { it.num = it.off ? '' : ++i; });
+  _it = {x, l}; return l;
+}
+const itemsHoy = () => itemsTodos().filter(it => !it.off);
+const _itI = new WeakMap();
+function itemsDe(i) {
+  if (!i || !Array.isArray(i.items)) return ITEMS;
+  let g = _itI.get(i.items); const x = itemsTodos();
+  if (!g || g.x !== x) _itI.set(i.items, g = {x, l: i.items.map(([n, c, t], k) => ({n, num: k + 1, c, cat: CATS[c], t, tipo: (ITEMS[n - 1] || {}).tipo || TIPO_CAT[c], inc: (ITEMS[n - 1] || x.find(y => y.n === n) || {}).inc || ''}))});
+  return g.l;
+}
+/* El ítem de una observación, como figura en su checklist o, si no tiene, en la lista actual. */
+const itemDe = o => { const i = o.insp && S.recs.get(o.insp) || inspDe(o), b = x => x.n === +o.item; return i && itemsDe(i).find(b) || itemsTodos().find(b) || {num: '', t: 'Ítem que ya no está en la lista'}; };
+const txtItem = it => (it.num ? it.num + '. ' : '') + it.t;
+const txtItems = () => { const l = itemsHoy(), c = new Set(l.map(it => it.c)).size; return `${l.length} ${l.length === 1 ? 'ítem' : 'ítems'} en ${c} ${c === 1 ? 'categoría' : 'categorías'}`; };
 let _obs = null, _rep = null, _sem = null;
 const invalidar = () => { _obs = _rep = _sem = null; };
 const obs = () => _obs || (_obs = [...S.recs.values()].filter(r => r.tipo === 'obs').sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0)));
@@ -129,11 +154,11 @@ function inspDe(o) {
   return l.filter(i => i.fecha >= o.fecha).pop() || l[0];
 }
 function sueltasDe(iid, n) {
-  if (!_sem) { _sem = new Map(); obs().filter(suelta).forEach(o => { const i = inspDe(o); if (i) _sem.set(i.id, [...(_sem.get(i.id) || []), o]); }); }
+  if (!_sem) { _sem = new Map(); obs().filter(suelta).forEach(o => { const i = inspDe(o); if (i && itemsDe(i).some(it => it.n === o.item)) _sem.set(i.id, [...(_sem.get(i.id) || []), o]); }); }
   return (_sem.get(iid) || []).filter(o => n == null || o.item === n);
 }
 const obsItem = (iid, n) => [...obsDe(iid, n), ...sueltasDe(iid, n)].sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
-const itemPersonal = inc => inc === INCID[3] ? 1 : (ITEMS.find(it => it.inc && it.inc === inc) || {}).n;
+const itemPersonal = inc => inc === INCID[3] ? 1 : (itemsTodos().find(it => it.inc && it.inc === inc) || {}).n;
 /* Solo para exportar: la hoja «Observaciones» del Excel lleva lo de planta y lo del personal hallado en el checklist. */
 const enChecklist = o => o.clase !== 'personal' || !!o.insp || !!o.chk;
 /* Respuestas que valen: lo observado desde Inicio en la semana es «No cumple», aunque ya se haya corregido. i.resp guarda solo lo que se marcó a mano. */
@@ -152,7 +177,7 @@ function repetidas() {
   const ult = new Map(); _rep = new Map();
   for (const o of obs().slice().reverse()) {
     let k = o.clase === 'personal' ? (o.persona ? 'p|' + clavePersona(o.persona) + '|' + o.incidencia : '')
-      : o.area || ['registros', 'fifo'].includes(o.item ? ITEMS[o.item - 1].tipo : o.clase) ? (o.item ? 'i|' + o.item : 'o|' + o.clase) + '|' + norm(o.area) : '';
+      : o.area || ['registros', 'fifo'].includes(o.item ? (itemsTodos().find(x => x.n === o.item) || {}).tipo : o.clase) ? (o.item ? 'i|' + o.item : 'o|' + o.clase) + '|' + norm(o.area) : '';
     if (!k) continue;
     const f = ult.get(k) || new Set(); ult.set(k, f);
     const n = [...f].filter(a => a !== o.fecha && dias(a, o.fecha) <= 30).length; if (n) _rep.set(o.id, n + 1);
@@ -230,7 +255,7 @@ async function guardar(r) {
 async function borrarObs(o) { if (!puede(o)) return toast(SIN_PERMISO, 3500); marcar(o.id); S.recs.delete(o.id); invalidar(); await DB.lote([], [o.id], fotosDe(o)); pronto(); render(); await revisarListas(); }
 /* Si se quita la observación que respondía un ítem, el checklist terminado queda incompleto: vuelve a «En curso». */
 async function revisarListas() {
-  for (const i of listas()) if (i.pct == null && puede(i)) { const R = respDe(i), f = ITEMS.find(it => !R[it.n]); if (f) { await guardar({...i, listo: false}); toast(`El checklist del ${fCorta(i.fecha)} volvió a «En curso»: falta responder el ítem ${f.n}`, 4500); } }
+  for (const i of listas()) if (i.pct == null && puede(i)) { const R = respDe(i), f = itemsDe(i).find(it => !R[it.n]); if (f) { await guardar({...i, listo: false}); toast(`El checklist del ${fCorta(i.fecha)} volvió a «En curso»: falta responder el ítem ${f.num}`, 4500); } }
 }
 
 /* ================= Fotos ================= */
@@ -268,8 +293,8 @@ function render() {
   const pu = puerta(); document.body.classList.toggle('cerrada', !!pu);
   if (pu) { if (S.puerta !== pu) { S.puerta = pu; S.view = 'inicio'; if (!$('#hoja').hidden) { F = null; ocultarHoja(); } $('#vista').innerHTML = vPuerta(pu); scrollTo(0, 0); } pintaN(); return; }
   S.puerta = '';
-  $('#vista').innerHTML = {inicio: vInicio, obs: vObs, insps: vInsps, insp: vInsp, kpi: vKpi, ajustes: vAjustes, usuarios: vUsuarios}[S.view]();
-  const act = {insp: 'insps', usuarios: 'ajustes'}[S.view] || S.view;
+  $('#vista').innerHTML = {inicio: vInicio, obs: vObs, insps: vInsps, insp: vInsp, kpi: vKpi, ajustes: vAjustes, usuarios: vUsuarios, items: vItems}[S.view]();
+  const act = {insp: 'insps', usuarios: 'ajustes', items: 'ajustes'}[S.view] || S.view;
   $$('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === act));
 }
 const cab = (t, sub) => `<header class="top"><div><h1>${esc(t)}</h1><small>${esc(sub)}</small></div><span class="sem">${semTxt(hoyISO())}</span></header>`;
@@ -290,7 +315,7 @@ function vInicio() {
   ${demos().length ? `<button class="banner" data-act="demo-borrar">Estás viendo ${demos().length} datos de ejemplo, no son registros reales. Toca para borrarlos.</button>` : ''}
   ${porA.length ? `<button class="banner" data-act="usuarios">${porA.length === 1 ? `${esc(porA[0].nombre)} pide usar la app` : `${porA.length} personas piden usar la app`}. Toca para aceptar o rechazar.</button>` : ''}
   ${N ? nubeFalla() ? `<button class="banner" data-act="nube-ver">La copia automática no está funcionando. ${esc(N.error)} Toca para revisar.</button>` : `<button class="nube" data-act="nube-ver"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19a5 5 0 0 1-.5-9.970A6 6 0 0 1 18 10a4.500 4.500 0 0 1 0 9zM9 14l2 2 4-4"/></svg><span class="nube-est">${esc(estadoN())}</span></button>` : ''}
-  ${crea ? `<button class="principal" data-act="${pend ? 'insp-abrir' : 'insp-nueva'}" ${pend ? `data-id="${esc(pend.id)}"` : ''}>${ic('check')}<span><b>${pend ? 'Continuar inspección' : 'Nueva inspección BPM'}</b>${pend ? `${Object.keys(respDe(pend)).length} de ${ITEMS.length} ítems, del ${fCorta(pend.fecha)}` : `Checklist de ${ITEMS.length} ítems`}</span></button>` : ''}
+  ${crea ? `<button class="principal" data-act="${pend ? 'insp-abrir' : 'insp-nueva'}" ${pend ? `data-id="${esc(pend.id)}"` : ''}>${ic('check')}<span><b>${pend ? 'Continuar inspección' : 'Nueva inspección BPM'}</b>${pend ? `${Object.keys(respDe(pend)).length} de ${itemsDe(pend).length} ítems, del ${fCorta(pend.fecha)}` : `Checklist de ${itemsHoy().length} ítems`}</span></button>` : ''}
   <div class="tiles">
     <button class="tile ${ult ? ult.p >= meta ? 'bien' : 'mal' : ''}" data-act="nav" data-v="kpi"><span>Cumplimiento</span><b>${ult ? pct(ult.p) : '–'}</b><small>${ult ? `${ult.s}, meta ${S.cfg.metaBpm}%` : 'sin inspecciones'}</small></button>
     <button class="tile" data-act="ir-obs" data-v="abiertas"><span>Abiertas</span><b>${ab.length}</b><small>por cerrar</small></button>
@@ -317,24 +342,24 @@ function vObs() {
 function vInsps() {
   const l = insps();
   return `${cab('Checklist', 'Inspecciones de BPM y PHS')}
-  ${puedeCrear() ? `<button class="principal" data-act="insp-nueva">${ic('check')}<span><b>Nueva inspección BPM</b>${ITEMS.length} ítems en 6 categorías</span></button>` : ''}
+  ${puedeCrear() ? `<button class="principal" data-act="insp-nueva">${ic('check')}<span><b>Nueva inspección BPM</b>${txtItems()}</span></button>` : ''}
   <h2 class="sec">Inspecciones</h2>
   ${l.length ? `<div class="lista">${l.slice(0, S.max).map(i => { const p = pctInsp(i), ok = p != null && p >= S.cfg.metaBpm / 100;
-    return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}${i.demo ? ' (ejemplo)' : ''}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsItem(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(respDe(i)).length} de ${ITEMS.length}`}</small></span>
+    return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}${i.demo ? ' (ejemplo)' : ''}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsItem(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(respDe(i)).length} de ${itemsDe(i).length}`}</small></span>
     <span class="est ${!i.listo ? 'abierto' : ok ? 'cerrado' : 'vencido'}">${i.listo ? pct(p) : 'En curso'}</span></button>`; }).join('')}</div>` : '<div class="vacio">Todavía no hay inspecciones.</div>'}`;
 }
 
 function vInsp() {
   const i = S.recs.get(S.insp); if (!i) { S.view = 'insps'; return vInsps(); }
-  const R = respDe(i), n = Object.keys(R).length, p = pctInsp(i), mia = puede(i), no = mia ? '' : 'disabled'; let cat = '';
+  const R = respDe(i), n = Object.keys(R).length, p = pctInsp(i), mia = puede(i), no = mia ? '' : 'disabled', IT = itemsDe(i); let cat = '';
   return `${cab((i.listo ? 'Inspección terminada' : 'Inspección BPM') + (i.demo ? ' (ejemplo)' : ''), fLarga(i.fecha))}
   ${mia ? '' : `<p class="ayuda">${quien(i) ? `La registró ${esc(quien(i))}. ` : ''}Puedes verla, pero no cambiarla.</p>`}
   <div class="dos"><label class="campo"><span>Fecha</span><input type="date" data-ins="fecha" ${no} value="${i.fecha}" max="${hoyISO()}"></label>
   <label class="campo"><span>Turno</span><select data-ins="turno" ${no}>${['Día', 'Noche'].map(t => `<option ${i.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
-  <div class="prog"><div class="prog-t"><span>${n} de ${ITEMS.length} ítems</span><span>${p == null ? '' : pct(p) + ' de cumplimiento'}</span></div><div class="barra"><i style="width:${n / ITEMS.length * 100}%"></i></div></div>
-  ${ITEMS.map(it => {
+  <div class="prog"><div class="prog-t"><span>${n} de ${IT.length} ítems</span><span>${p == null ? '' : pct(p) + ' de cumplimiento'}</span></div><div class="barra"><i style="width:${n / IT.length * 100}%"></i></div></div>
+  ${IT.map(it => {
     const r = R[it.n], os = obsItem(i.id, it.n).reverse(), t = it.cat !== cat ? `<h2 class="sec">${cat = it.cat}</h2>` : '', falta = S.falta && (!r || (r === 'nc' && !os.length));
-    return `${t}<div class="item ${falta ? 'falta' : ''}" id="it${it.n}"><p>${it.n}. ${esc(it.t)}</p>
+    return `${t}<div class="item ${falta ? 'falta' : ''}" id="it${it.n}"><p>${it.num}. ${esc(it.t)}</p>
     <div class="resp">${[['c', 'Cumple'], ['nc', 'No cumple'], ...(r === 'na' ? [['na', 'N/A']] : [])].map(([k, l]) => `<button class="${k} ${r === k ? 'on' : ''}" aria-pressed="${r === k}" data-act="resp" ${no} data-n="${it.n}" data-v="${k}">${l}</button>`).join('')}</div>
     ${os.map((o, k) => `<button class="mini" data-act="ver" data-id="${esc(o.id)}"><b>${k + 1}.</b> ${esc(titulo(o))}<br><small>${fNum(o.fecha)}</small> <span class="est ${estado(o)}">${EST[estado(o)]}</span></button>`).join('')}
     ${mia && (r === 'nc' || r === 'c') ? `<button class="link" data-act="nueva-item" data-n="${it.n}">+ ${os.length ? 'Otra observación' : r === 'nc' ? 'Describir la observación' : 'Observación corregida en el momento'}</button>` : ''}</div>`;
@@ -397,7 +422,8 @@ function vAjustes() {
     ${ad ? `<label class="campo"><span>Jefe o supervisor de Calidad (opcional)</span><input id="c-jefe" value="${esc(c.jefe)}" autocapitalize="words"></label>` : ''}${g}`)}
   ${ad ? secAj('metas', 'Metas', `Checklist ${c.metaBpm}%, personal máximo ${c.metaPers} al mes`, `<div class="dos" style="margin:8px 0 14px;align-items:end"><label class="campo"><span>Checklist BPM y PHS (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
     <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div>${g}`)
-  + secAj('areas', 'Áreas de la planta', `${c.areas.length} ${c.areas.length === 1 ? 'área' : 'áreas'}`, `<p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7" style="margin-bottom:12px">${esc(c.areas.join('\n'))}</textarea>${g}`) : ''}
+  + secAj('areas', 'Áreas de la planta', `${c.areas.length} ${c.areas.length === 1 ? 'área' : 'áreas'}`, `<p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7" style="margin-bottom:12px">${esc(c.areas.join('\n'))}</textarea>${g}`)
+  + `<button class="acor fila-aj" data-act="items"><span><b>Ítems del checklist</b><small>${txtItems()}</small></span></button>` : ''}
   <h2 class="sec">${ad ? 'Copias y Excel' : 'Copias'}</h2>
   ${secAj('nube', 'Copia automática', estadoN(), vNube())}
   ${ad ? secAj('copia', 'Copia en un archivo', c.respaldo ? 'Última copia: ' + fNum(c.respaldo) : 'Opcional', `<p class="ayuda">Tus datos ya se guardan solos en Google. Úsala si quieres tener además un archivo.</p>
@@ -413,6 +439,48 @@ $('#vista').addEventListener('toggle', e => {
   const k = e.target.dataset.aj; if (!k || !e.target.isConnected) return;
   if (e.target.open) { S.aj = k; $$('#vista [data-aj]').forEach(x => { if (x !== e.target) x.open = false; }); } else if (S.aj === k) S.aj = '';
 }, true);
+
+/* ================= Ítems del checklist (solo el administrador) ================= */
+function vItems() {
+  if (!esAdmin()) { S.view = 'ajustes'; return vAjustes(); }
+  const l = itemsHoy(), ret = itemsTodos().filter(it => it.off);
+  return `${cab('Ítems del checklist', txtItems())}
+  <p class="ayuda">Toca un ítem para cambiarlo. Los cambios se aplican a los checklists nuevos, en todos los celulares con la versión 1.15.0 o posterior.</p>
+  ${CATS.map((c, k) => `<h2 class="sec">${c}</h2><div class="grupo">${l.filter(it => it.c === k).map(it => `<button class="it" data-act="item-ver" data-n="${it.n}"><i>${it.num}</i><span>${esc(it.t)}</span></button>`).join('')}<button class="it-mas" data-act="item-nuevo" data-c="${k}">+ Añadir ítem</button></div>`).join('')}
+  ${ret.length ? `<h2 class="sec">Retirados</h2><div class="lista">${ret.map(it => `<div class="rec"><span class="rec-main"><b>${esc(it.t)}</b><small>${it.cat}. Retirado el ${fNum(it.off)}</small></span><button class="link" style="padding:8px 0" data-act="item-activar" data-n="${it.n}">Activar</button></div>`).join('')}</div><p class="ayuda" style="margin-top:10px">Los checklists anteriores conservan sus ítems, respuestas y porcentajes.</p>` : ''}`;
+}
+const itemsCat = c => itemsHoy().filter(it => it.c === c);
+function pintarItem() {
+  const it = F.n && itemsTodos().find(x => x.n === F.n), l = it ? itemsCat(it.c) : [], campo = `<label class="campo"><span>Texto del ítem</span><textarea data-f="t" rows="3" maxlength="200" autocapitalize="sentences">${esc(F.t)}</textarea></label>`;
+  abrirHoja(it ? `${cabHoja('Ítem ' + it.num)}<p class="ayuda" style="margin-top:0">${it.cat}${it.nuevo && it.inc ? `. Incidencia: ${esc(it.inc)}` : ''}</p>${campo}
+  <p class="ayuda">Úsalo para mejorar la redacción. Si cambia lo que se evalúa, retira este ítem y añade otro.</p>
+  ${l.length > 1 ? `<span class="etq">Orden en su categoría: ${F.pos + 1} de ${l.length}</span><div class="fila-btns" style="margin:0 0 16px"><button class="btn" data-act="item-mover" data-v="-1" ${F.pos ? '' : 'disabled'}>↑ Subir</button><button class="btn" data-act="item-mover" data-v="1" ${F.pos < l.length - 1 ? '' : 'disabled'}>↓ Bajar</button></div>` : ''}
+  <p class="error" id="f-error"></p><button class="btn pri" data-act="item-guardar">Guardar cambios</button>
+  <button class="btn peligro" style="margin-top:10px" data-act="item-retirar">Retirar del checklist</button><p class="ayuda" style="margin-top:8px">No saldrá en los checklists nuevos. Los anteriores no cambian y puedes activarlo otra vez.</p>`
+  : `${cabHoja('Añadir ítem')}<label class="campo"><span>Categoría</span><select data-f="c" data-item-cat>${CATS.map((c, k) => `<option value="${k}" ${+F.c === k ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${campo}
+  <p class="ayuda">Escríbelo como algo que se cumple. Así «No cumple» siempre indica un problema.</p>
+  ${+F.c === 0 ? `<label class="campo"><span>Incidencia cuando no se cumple</span><input data-f="inc" value="${esc(F.inc)}" maxlength="60" placeholder="Ejemplo: Guantes rotos" autocapitalize="sentences" autocomplete="off"></label><p class="ayuda">Así saldrá en las observaciones y en el Pareto de personal. Después no se puede cambiar.</p>` : ''}
+  <p class="error" id="f-error"></p><button class="btn pri" data-act="item-guardar">Añadir al checklist</button>`);
+}
+function ponerItems(x) { const m = {...(S.cfg.items || {})}; for (const n in x) m[n] = {...(m[n] || {}), ...x[n]}; S.cfg.items = m; invalidar(); render(); return guardarCfg(); }
+function guardarItem() {
+  if (!esAdmin()) return errorForm('Solo el administrador puede cambiar los ítems.');
+  leer(); const una = x => (x || '').replace(/\s+/g, ' ').trim(), t = una(F.t), todos = itemsTodos();
+  if (t.length < 4) return errorForm('Escribe el texto del ítem.');
+  const rep = todos.find(it => it.n !== F.n && norm(it.t) === norm(t)); if (rep) return errorForm(rep.off ? 'Ese ítem está en Retirados. Actívalo en lugar de repetirlo.' : `Ese texto ya está en el ítem ${rep.num}.`);
+  if (F.n) {
+    const it = todos.find(x => x.n === F.n), l = itemsCat(it.c).filter(x => x.n !== F.n), x = {}; l.splice(F.pos, 0, it);
+    if (l.some((y, k) => y.n !== itemsCat(it.c)[k].n)) l.forEach((y, k) => { x[y.n] = {o: k + 1}; });
+    if (t !== it.t) x[F.n] = {...x[F.n], t};
+    cerrarHoja(); if (Object.keys(x).length) { ponerItems(x); toast('Ítem guardado'); } return;
+  }
+  const c = +F.c, inc = c ? '' : una(F.inc);
+  if (!c && inc.length < 4) return errorForm('Escribe la incidencia.');
+  if (!c && [...INCID, ...todos.map(it => it.inc)].some(v => norm(v) === norm(inc))) return errorForm('Esa incidencia ya existe. Escribe otra.');
+  if (todos.length >= 150) return errorForm('La lista llegó a su máximo de 150 ítems, contando los retirados.');
+  const o = Math.max(0, ...todos.filter(it => it.c === c).map(it => it.o)) + 1;
+  cerrarHoja(); ponerItems({[Date.now()]: {c, t, o, ...(inc ? {inc} : {})}}); toast('Ítem añadido');
+}
 
 /* ================= Ventana inferior ================= */
 let F = null;   // formulario abierto
@@ -433,7 +501,7 @@ $('#hoja').addEventListener('click', e => { if (e.target.id === 'hoja' && !(F &&
 const cabHoja = t => `<div class="hoja-cab"><h2>${esc(t)}</h2><button class="cerrar" data-act="cerrar" aria-label="Cerrar">✕</button></div>`;
 const leer = () => { if (F) $$('#hoja [data-f]').forEach(e => { F[e.dataset.f] = e.value; }); };
 const errorForm = m => { const e = $('#f-error'); if (e) { e.textContent = m; e.scrollIntoView({block: 'center'}); } };
-function repintar() { const c = $('#hoja .hoja-cont'), y = c ? c.scrollTop : 0; if (F.modo === 'obs') pintarObs(); else if (F.modo === 'cierre') pintarCierre(); const d = $('#hoja .hoja-cont'); if (d) d.scrollTop = y; }
+function repintar() { const c = $('#hoja .hoja-cont'), y = c ? c.scrollTop : 0; if (F.modo === 'obs') pintarObs(); else if (F.modo === 'cierre') pintarCierre(); else if (F.modo === 'item') pintarItem(); const d = $('#hoja .hoja-cont'); if (d) d.scrollTop = y; }
 
 /* ================= Formulario de observación ================= */
 function nuevaObs(clase, extra = {}) {
@@ -448,10 +516,10 @@ function pintarObs() {
   const p = F.clase === 'personal', plazo = F.compromiso === F.fecha ? 0 : dias(F.fecha, F.compromiso || F.fecha);
   const areas = p ? AREAS_P : S.cfg.areas, otra = F.otraArea || (F.area && !areas.includes(F.area));
   abrirHoja(`${cabHoja(F.nuevo ? TIPOS[F.clase].t : 'Editar observación')}
-  ${F.insp && F.item ? `<p class="ayuda">Ítem ${F.item}: ${esc(ITEMS[F.item - 1].t)}</p>` : ''}
+  ${F.insp && F.item ? `<p class="ayuda">Ítem ${esc(txtItem(itemDe(F)))}</p>` : ''}
   ${p ? `<label class="campo"><span>Persona</span><input data-f="persona" value="${esc(F.persona)}" placeholder="Nombre y apellido" autocapitalize="words" autocomplete="off"></label><div id="sug">${sugPersonas()}</div>
-    <span class="etq">Incidencia</span><div class="chips wrap">${INCID.map(v => `<button class="chip ${F.incidencia === v ? 'on' : ''}" data-act="poner" data-c="incidencia" data-v="${esc(v)}">${v}</button>`).join('')}</div>` : ''}
-  ${!p && !F.insp ? `<label class="campo"><span>Ítem del checklist</span><select data-f="item"><option value="">Elegir ítem</option>${ITEMS.filter(it => it.cat === F.cat).map(it => `<option value="${it.n}" ${+F.item === it.n ? 'selected' : ''}>${it.n}. ${esc(it.t)}</option>`).join('')}<option value="0" ${String(F.item) === '0' ? 'selected' : ''}>No corresponde a ningún ítem</option></select></label>` : ''}
+    <span class="etq">Incidencia</span><div class="chips wrap">${[...new Set([...INCID, ...itemsHoy().filter(it => it.nuevo && it.inc).map(it => it.inc), F.incidencia])].filter(Boolean).map(v => `<button class="chip ${F.incidencia === v ? 'on' : ''}" data-act="poner" data-c="incidencia" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>` : ''}
+  ${!p && !F.insp ? `<label class="campo"><span>Ítem del checklist</span><select data-f="item"><option value="">Elegir ítem</option>${itemsTodos().filter(it => it.cat === F.cat && (!it.off || +F.item === it.n)).map(it => `<option value="${it.n}" ${+F.item === it.n ? 'selected' : ''}>${esc(txtItem(it))}</option>`).join('')}<option value="0" ${String(F.item) === '0' ? 'selected' : ''}>No corresponde a ningún ítem</option></select></label>` : ''}
   <label class="campo"><span>${p ? 'Detalle (opcional)' : '¿Qué observaste?'}</span><textarea data-f="desc" autocapitalize="sentences">${esc(F.desc)}</textarea></label>
   ${!p && !F.desc.trim() ? `<div class="chips">${TIPOS[F.clase].fr.map(v => `<button class="chip" data-act="frase" data-v="${esc(v)}">${esc(v.trim())}…</button>`).join('')}</div>` : ''}
   ${htmlIA()}
@@ -478,12 +546,12 @@ async function guardarObs() {
   const base = S.recs.get(F.id) || {}, r = {...base, id: F.id, tipo: 'obs', clase: F.clase, cat: F.cat, fecha: F.fecha, area: (F.area || '').trim(), desc: F.desc.trim(), resp: F.resp.trim(), compromiso: F.compromiso, estado: F.estado, accion: F.accion || '', fotos: F.fotos};
   if (p) Object.assign(r, {persona: F.persona.trim(), incidencia: F.incidencia, turno: F.turno});
   if (F.insp) Object.assign(r, {insp: F.insp, item: F.item});
-  else { const n = p ? itemPersonal(F.incidencia) : F.item === '' || F.item == null ? null : +F.item; if (n == null) delete r.item; else r.item = n; }
+  else { const n = p ? base.item && base.incidencia === F.incidencia ? base.item : itemPersonal(F.incidencia) : F.item === '' || F.item == null ? null : +F.item; if (n == null) delete r.item; else r.item = n; }
   if (F.nuevo && r.estado === 'cerrado') { r.cierre = r.fecha; if (!r.accion) r.accion = 'Corregido en el momento'; }
   const quitadas = (base.fotos || []).filter(f => !r.fotos.includes(f)); F.guardado = true;
   cerrarHoja(); await guardar(r); DB.del('fotos', quitadas); toast(p || r.estado === 'cerrado' ? 'Guardada como cerrada' : 'Observación guardada');
   await revisarListas();
-  if (suelta(r) && (base.item !== r.item || base.fecha !== r.fecha)) { const i = inspDe(r); toast(i ? `Guardada. Ítem ${r.item}: No cumple en el checklist del ${fCorta(i.fecha)}` : `Guardada. El ítem ${r.item} saldrá como No cumple en el checklist de esa semana`, 3500); }
+  if (suelta(r) && (base.item !== r.item || base.fecha !== r.fecha)) { const i = inspDe(r), it = (i ? itemsDe(i) : itemsHoy()).find(x => x.n === r.item); if (it) toast(i ? `Guardada. Ítem ${it.num}: No cumple en el checklist del ${fCorta(i.fecha)}` : `Guardada. El ítem ${it.num} saldrá como No cumple en el checklist de esa semana`, 3500); else if (i) toast(`Guardada. El checklist del ${fCorta(i.fecha)} no incluye ese ítem`, 3500); }
 }
 
 function verObs(o) {
@@ -491,7 +559,7 @@ function verObs(o) {
   abrirHoja(`${cabHoja(o.clase === 'personal' ? o.incidencia : TIPOS[o.clase].t)}
   <span class="est ${e}">${EST[e]}</span>${repetidas().has(o.id) ? ' <span class="est vencido">Se repite en 30 días</span>' : ''}${o.demo ? ' <span class="est abierto">Dato de ejemplo</span>' : ''}
   <p style="font-size:18px;font-weight:600;white-space:pre-line">${esc(titulo(o))}</p>${htmlFotos(o.fotos)}
-  <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Ítem del checklist', o.item ? `${o.item}. ${ITEMS[o.item - 1].t}` : '')}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}${D('Registrada por', quien(o))}</div>
+  <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Ítem del checklist', o.item ? txtItem(itemDe(o)) : '')}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}${D('Registrada por', quien(o))}</div>
   ${(o.fotosCierre || []).length ? `<span class="etq">Después de corregir</span>${htmlFotos(o.fotosCierre)}` : ''}
   ${!puede(o) ? '<p class="ayuda">Puedes verla, pero no cambiarla.</p>' : o.estado !== 'cerrado' ? `<button class="btn pri" data-act="cierre" data-id="${esc(o.id)}">Cerrar observación</button>` : `<button class="btn" data-act="reabrir" data-id="${esc(o.id)}">Volver a abrir</button>`}
   <div class="fila-btns"><button class="btn" data-act="compartir" data-id="${esc(o.id)}">Compartir</button>${puede(o) ? `<button class="btn" data-act="editar" data-id="${esc(o.id)}">Editar</button>` : ''}</div>
@@ -691,9 +759,9 @@ function pdfInsp(i) {
   const d = new PDF(`Checklist de BPM y PHS - ${fNum(i.fecha)}`), R = respDe(i), v = Object.values(R), n = k => v.filter(x => x === k).length, p = pctInsp(i), meta = S.cfg.metaBpm / 100, filas = [], na = n('na') > 0; let cat = '';
   d.demo = !!i.demo || obsItem(i.id).some(o => o.demo);
   encabezado(d, 'Checklist de BPM y PHS', `${semTxt(i.fecha)}, ${fNum(i.fecha)}. Turno: ${i.turno}. Responsable: ${i.autor || S.cfg.inspector || '-'}`);
-  ITEMS.forEach(it => {
+  itemsDe(i).forEach(it => {
     if (it.cat !== cat) filas.push({grupo: cat = it.cat}); const r = R[it.n], os = obsItem(i.id, it.n).reverse(), X = k => ({t: r === k ? 'X' : '', neg: true, color: k === 'nc' ? COL.vencido : '#14242a'});
-    filas.push([it.n, it.t, X('c'), X('nc'), ...(na ? [X('na')] : []), os.map(o => titulo(o) + (o.estado === 'cerrado' ? ' (corregido)' : '')).join('\n'), os.map(o => [o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)].filter(Boolean).join(', ')).join('\n')]);
+    filas.push([it.num, it.t, X('c'), X('nc'), ...(na ? [X('na')] : []), os.map(o => titulo(o) + (o.estado === 'cerrado' ? ' (corregido)' : '')).join('\n'), os.map(o => [o.resp, o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)].filter(Boolean).join(', ')).join('\n')]);
   });
   let y = tabla(d, 96, [['N°', 22, 'c'], ['Ítem a verificar', 172], ['Cumple', 38, 'c'], ['No cumple', 46, 'c'], ...(na ? [['N/A', 26, 'c']] : []), ['Observaciones', na ? 141 : 167], ['Resp. y fecha', 78.28]], filas);
   y = seccion(d, y, 'Cálculo del resultado', 170);
@@ -763,8 +831,8 @@ const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Ar
 const igual = (a, b) => a === b || canon(a) === canon(b);
 const esObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const mismo = (a, b) => igual({...a, act: 0}, {...b, act: 0});
-const CFG_COMUN = ['planta', 'jefe', 'metaBpm', 'metaPers', 'areas'];   // el nombre del inspector es de cada celular
-const recCfg = () => ({id: 'cfg', tipo: 'cfg', ...Object.fromEntries(CFG_COMUN.map(k => [k, S.cfg[k]]))});
+const CFG_COMUN = ['planta', 'jefe', 'metaBpm', 'metaPers', 'areas', 'items'];   // el nombre del inspector es de cada celular
+const recCfg = () => ({id: 'cfg', tipo: 'cfg', ...Object.fromEntries(CFG_COMUN.map(k => [k, S.cfg[k] ?? undefined]))});
 const localDe = id => id === 'cfg' ? recCfg() : S.recs.get(id);
 const fotosDe = r => r ? [...(r.fotos || []), ...(r.fotosCierre || [])] : [];
 /* Se llama ANTES de cambiar o borrar un registro. Los datos de ejemplo nunca se envían. */
@@ -804,8 +872,8 @@ function aplicarN(m, env, j) {
   for (const {v, r} of j.registros) {
     const id = r.id, l = localDe(id) || {id, del: 1}; let x = r; m.v[id] = v;
     if (id in m.pend) { x = unir(m.pend[id], l, r); if (mismo(x, r)) delete m.pend[id]; else { m.pend[id] = r; unio = true; } }
-    if (mismo(x, l)) continue; llego++;
-    if (id === 'cfg') { CFG_COMUN.forEach(k => { if (x[k] != null) S.cfg[k] = x[k]; }); m.cfg = recCfg(); continue; }
+    if (mismo(x, l)) continue; if (id !== 'cfg' || !mismo({...x, items: x.items || l.items}, l)) llego++;
+    if (id === 'cfg') { CFG_COMUN.forEach(k => { if (x[k] != null) S.cfg[k] = x[k]; }); m.cfg = recCfg(); if (!x.items && S.cfg.items && m.perm === 'admin') m.pend.cfg = r; continue; }   // una versión anterior a la 1.15 guardó los ajustes sin los ítems: se envían otra vez
     const quedan = x.del ? [] : fotosDe(x); sobran.push(...fotosDe(l).filter(f => !quedan.includes(f)));
     if (x.del) { S.recs.delete(id); quitar.push(id); } else { S.recs.set(id, x); poner.push(x); }
   }
@@ -980,7 +1048,7 @@ const ACC = {
   filtro: d => irA('obs', {filtro: d.v}), mas: () => { S.max += 40; render(); }, sems: d => { S.sems = +d.v; render(); }, pareto: d => { S.pareto = d.v; render(); },
   lee: d => { $('#' + d.g).textContent = d.t; },
   nueva: d => nuevaObs(d.t),
-  'nueva-item': d => { const i = S.recs.get(S.insp), it = ITEMS[d.n - 1], ok = respDe(i)[it.n] === 'c', p = it.tipo === 'personal'; nuevaObs(it.tipo, {cat: it.cat, item: it.n, insp: i.id, fecha: i.fecha, turno: i.turno, compromiso: ok || p ? i.fecha : addDays(i.fecha, 7), estado: ok || p ? 'cerrado' : 'abierto', ...(it.inc ? {incidencia: it.inc} : {})}); },
+  'nueva-item': d => { const i = S.recs.get(S.insp), it = itemsDe(i).find(x => x.n === +d.n), ok = respDe(i)[it.n] === 'c', p = it.tipo === 'personal'; nuevaObs(it.tipo, {cat: it.cat, item: it.n, insp: i.id, fecha: i.fecha, turno: i.turno, compromiso: ok || p ? i.fecha : addDays(i.fecha, 7), estado: ok || p ? 'cerrado' : 'abierto', ...(it.inc ? {incidencia: it.inc} : {})}); },
   ver: d => { const o = S.recs.get(d.id); if (o) verObs(o); },
   editar: d => { const o = S.recs.get(d.id); F = {...o, desc: o.desc || '', resp: o.resp || '', fotos: [...(o.fotos || [])], modo: 'obs', nuevas: [], campoFotos: 'fotos', nuevo: false}; pintarObs(); },
   poner: d => { leer(); F[d.c] = d.v; repintar(); },
@@ -1004,7 +1072,7 @@ const ACC = {
     if (navigator.share) { try { await navigator.share(fs.length && navigator.canShare && navigator.canShare({files: fs}) ? {text: t, files: fs} : {text: t}); return; } catch (e) { if (e.name === 'AbortError') return; } }
     open('https://wa.me/?text=' + encodeURIComponent(t), '_blank', 'noopener');
   },
-  'insp-nueva': () => { const p = insps().find(i => !i.listo && puede(i)); if (!puedeCrear()) return toast(SIN_PERMISO, 3500); if (p) { abrirInsp(p.id); return toast('Tienes una inspección sin terminar'); } const i = {id: uid(), tipo: 'insp', fecha: hoyISO(), turno: 'Día', resp: {}, listo: false, autor: S.cfg.inspector}; guardar(i); abrirInsp(i.id); },
+  'insp-nueva': () => { const p = insps().find(i => !i.listo && puede(i)); if (!puedeCrear()) return toast(SIN_PERMISO, 3500); if (p) { abrirInsp(p.id); return toast('Tienes una inspección sin terminar'); } const i = {id: uid(), tipo: 'insp', fecha: hoyISO(), turno: 'Día', resp: {}, listo: false, autor: S.cfg.inspector, ...(S.cfg.items ? {items: itemsHoy().map(it => [it.n, it.c, it.t])} : {})}; guardar(i); abrirInsp(i.id); },
   'insp-abrir': d => abrirInsp(d.id), 'insp-hist': () => toast('De esta semana solo se importó el porcentaje, no el detalle', 3500),
   /* N/A solo se ve en respuestas antiguas. Tocar la opción marcada la borra; una inspección terminada vuelve a «En curso». */
   resp: d => { const i = S.recs.get(S.insp), n = +d.n;
@@ -1015,8 +1083,8 @@ const ACC = {
     }
     if (i.listo && !confirm('Esta inspección ya está terminada. ¿Cambiar la respuesta?')) return; guardar({...i, resp: {...i.resp, [n]: d.v}}); if (d.v === 'nc' && !obsItem(i.id, n).length) ACC['nueva-item']({n}); },
   'insp-fin': () => {
-    const i = S.recs.get(S.insp), R = respDe(i), f = ITEMS.filter(it => !R[it.n] || (R[it.n] === 'nc' && !obsItem(i.id, it.n).length));
-    if (f.length) { S.falta = true; render(); $('#it' + f[0].n).scrollIntoView({block: 'center'}); return toast(R[f[0].n] ? `Falta describir la observación del ítem ${f[0].n}` : `Faltan ${f.length} ítems por completar`, 3500); }
+    const i = S.recs.get(S.insp), R = respDe(i), f = itemsDe(i).filter(it => !R[it.n] || (R[it.n] === 'nc' && !obsItem(i.id, it.n).length));
+    if (f.length) { S.falta = true; render(); $('#it' + f[0].n).scrollIntoView({block: 'center'}); return toast(R[f[0].n] ? `Falta describir la observación del ítem ${f[0].num}` : `Faltan ${f.length} ítems por completar`, 3500); }
     if (pctInsp(i) == null) return toast('Al menos un ítem debe aplicar', 3500);
     guardar({...i, listo: true}); scrollTo(0, 0); toast(`Inspección terminada: ${pct(pctInsp(i))}`, 3500); },
   'insp-borrar': async () => { if (!confirm('¿Eliminar esta inspección? Sus observaciones se conservan.')) return; const id = S.insp; if (!puede(S.recs.get(id))) return toast(SIN_PERMISO, 3500); marcar(id); S.recs.delete(id); invalidar(); await DB.lote([], [id]); pronto(); history.back(); toast('Inspección eliminada'); },
@@ -1028,6 +1096,12 @@ const ACC = {
   'arch-bajar': async () => { if (NAT) { const r = listo; if (await aNativo([[r.nombre, r.blob]]) && NAT.guardar()) { hechaCopia(r); toast('Guardado en Descargas', 3500); } else sinEspacio(); return; } bajar(listo); hechaCopia(listo); toast('Guardado en Descargas'); },
   aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
   'nube-ver': () => irA('ajustes', {aj: 'nube'}), usuarios: () => irA('usuarios'), invitar,
+  items: () => irA('items'), 'item-guardar': guardarItem,
+  'item-ver': d => { const it = itemsHoy().find(x => x.n === +d.n); if (!it) return; F = {modo: 'item', n: it.n, t: it.t, pos: itemsCat(it.c).indexOf(it)}; pintarItem(); },
+  'item-nuevo': d => { F = {modo: 'item', n: 0, t: '', c: d.c, inc: ''}; pintarItem(); },
+  'item-mover': d => { leer(); F.pos += +d.v; repintar(); },
+  'item-retirar': () => { const n = F.n, it = itemsHoy().find(x => x.n === n); if (!it || !esAdmin()) return; if (itemsHoy().length < 2) return errorForm('El checklist necesita al menos un ítem.'); if (!confirm(`¿Retirar «${it.t}» de los checklists nuevos?`)) return; cerrarHoja(); ponerItems({[n]: {off: hoyISO()}}); toast('Ítem retirado'); },
+  'item-activar': d => { if (!esAdmin()) return; ponerItems({[d.n]: {off: ''}}); toast('Ítem activado'); },
   'acc-pedir': pedirAcceso, 'acc-revisar': revisarAcceso, 'acc-otro': async () => { if (!confirm('¿Usar otro código? Tendrás que pedir acceso otra vez.')) return; N = null; clearTimeout(relojN); await DB.tx('kv', 'readwrite', s => s.delete('nube')); render(); },
   'usu-ver': d => { const u = N.us.find(x => x.id === d.id); if (u) verUsuario(u); },
   'usu-perm': d => { const u = N.us.find(x => x.id === d.id); if (!u) return; if (u.estado === 'pendiente') { S.perm[d.id] = d.v; return render(); } if (u.permiso !== d.v && (d.v !== 'admin' || confirm(`${u.nombre} podrá cambiar todo y decidir quién usa la app. ¿Continuar?`))) cambiarUsuario(d.id, {permiso: d.v}, `Permiso de ${u.nombre}: ${PERM[d.v]}`); },
@@ -1052,6 +1126,7 @@ document.addEventListener('change', e => {
   else if (d.ch === 'cat') { S.cat = t.value; S.max = 40; render(); }
   else if (d.ins) { const i = S.recs.get(S.insp); if (d.ins === 'fecha' && (!t.value || t.value > hoyISO())) return render(); guardar({...i, [d.ins]: t.value}); if (d.ins === 'fecha') obsDe(i.id).filter(puede).forEach(o => guardar({...o, fecha: t.value, compromiso: o.compromiso === o.fecha ? t.value : o.compromiso < t.value ? t.value : o.compromiso, ...(o.cierre === o.fecha ? {cierre: t.value} : {})})); }
   else if (d.inf) { if (t.type === 'checkbox') F[d.inf] = t.checked; else { F[d.inf] = t.value; F.k = ''; if (F.a && F.b) abrirInforme(); } }
+  else if ('itemCat' in d && F) { leer(); repintar(); }
   else if ('area' in d && F) { leer(); F.otraArea = t.value === '*'; F.area = F.otraArea ? '' : t.value; repintar(); }
   else if ('cerrado' in d && F) F.estado = t.checked ? 'cerrado' : 'abierto';
   else if (d.re && F) { const inm = F.compromiso === F.fecha; leer(); if (d.f === 'fecha' && F.fecha && (inm || F.compromiso < F.fecha)) F.compromiso = F.fecha; if (F.fecha && F.compromiso) repintar(); }
