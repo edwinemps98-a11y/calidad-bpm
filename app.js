@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
-   Todo se guarda en el celular (IndexedDB) y, si el usuario lo conecta, también en su propia cuenta de Google. */
+   Todo se guarda en el celular (IndexedDB) y en la cuenta de Google del administrador, que decide quién puede usar la app. */
 'use strict';
-const VERSION = '1.12.0';
+const VERSION = '1.13.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -115,7 +115,7 @@ const ITEMS = [
 /* ================= Estado y cálculos ================= */
 const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: ''};
 const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, pareto: 'bpm', insp: null, falta: false, urls: new Map(), instalable: null};
-const guardarCfg = () => { if (N && !igual(recCfg(), N.cfg)) { if (!('cfg' in N.pend)) N.pend.cfg = N.v.cfg ? N.cfg : null; N.cfg = recCfg(); pronto(); } return DB.lote(); };
+const guardarCfg = () => { if (N && esAdmin() && !igual(recCfg(), N.cfg)) { if (!('cfg' in N.pend)) N.pend.cfg = N.v.cfg ? N.cfg : null; N.cfg = recCfg(); pronto(); } return DB.lote(); };
 let _obs = null, _rep = null, _sem = null;
 const invalidar = () => { _obs = _rep = _sem = null; };
 const obs = () => _obs || (_obs = [...S.recs.values()].filter(r => r.tipo === 'obs').sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0)));
@@ -221,14 +221,16 @@ function frecuentes(campo, base = [], filtro = () => true) {
 }
 
 async function guardar(r) {
+  const antes = S.recs.get(r.id); if (antes ? !puede(antes) : !puedeCrear()) return toast(SIN_PERMISO, 3500);
+  if (!antes && N && !r.demo) Object.assign(r, {por: N.uid, porN: N.nombre});
   r.act = Date.now(); if (!r.creado) r.creado = r.act;
   marcar(r.id); S.recs.set(r.id, r); invalidar(); render();
   try { await DB.lote([r]); pronto(); } catch (e) { toast('No se pudo guardar: el celular está sin espacio', 5000); }
 }
-async function borrarObs(o) { marcar(o.id); S.recs.delete(o.id); invalidar(); await DB.lote([], [o.id], fotosDe(o)); pronto(); render(); await revisarListas(); }
+async function borrarObs(o) { if (!puede(o)) return toast(SIN_PERMISO, 3500); marcar(o.id); S.recs.delete(o.id); invalidar(); await DB.lote([], [o.id], fotosDe(o)); pronto(); render(); await revisarListas(); }
 /* Si se quita la observación que respondía un ítem, el checklist terminado queda incompleto: vuelve a «En curso». */
 async function revisarListas() {
-  for (const i of listas()) if (i.pct == null) { const R = respDe(i), f = ITEMS.find(it => !R[it.n]); if (f) { await guardar({...i, listo: false}); toast(`El checklist del ${fCorta(i.fecha)} volvió a «En curso»: falta responder el ítem ${f.n}`, 4500); } }
+  for (const i of listas()) if (i.pct == null && puede(i)) { const R = respDe(i), f = ITEMS.find(it => !R[it.n]); if (f) { await guardar({...i, listo: false}); toast(`El checklist del ${fCorta(i.fecha)} volvió a «En curso»: falta responder el ítem ${f.n}`, 4500); } }
 }
 
 /* ================= Fotos ================= */
@@ -263,8 +265,11 @@ const htmlFotos = (ids, quitar) => (ids || []).length ? `<div class="fotos">${id
 
 /* ================= Vistas ================= */
 function render() {
-  $('#vista').innerHTML = {inicio: vInicio, obs: vObs, insps: vInsps, insp: vInsp, kpi: vKpi, ajustes: vAjustes}[S.view]();
-  const act = S.view === 'insp' ? 'insps' : S.view;
+  const pu = puerta(); document.body.classList.toggle('cerrada', !!pu);
+  if (pu) { if (S.puerta !== pu) { S.puerta = pu; S.view = 'inicio'; if (!$('#hoja').hidden) { F = null; ocultarHoja(); } $('#vista').innerHTML = vPuerta(pu); scrollTo(0, 0); } pintaN(); return; }
+  S.puerta = '';
+  $('#vista').innerHTML = {inicio: vInicio, obs: vObs, insps: vInsps, insp: vInsp, kpi: vKpi, ajustes: vAjustes, usuarios: vUsuarios}[S.view]();
+  const act = {insp: 'insps', usuarios: 'ajustes'}[S.view] || S.view;
   $$('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === act));
 }
 const cab = (t, sub) => `<header class="top"><div><h1>${esc(t)}</h1><small>${esc(sub)}</small></div><span class="sem">${semTxt(hoyISO())}</span></header>`;
@@ -278,21 +283,20 @@ const porUrgencia = (a, b) => (a.compromiso || a.fecha).localeCompare(b.compromi
 
 function vInicio() {
   const h = hoyISO(), ab = obs().filter(o => o.estado !== 'cerrado').sort(porUrgencia), ven = ab.filter(o => estado(o) === 'vencido').length;
-  const pend = insps().find(i => !i.listo), ult = semanasBpm(1)[0], meta = S.cfg.metaBpm / 100;
-  const avisar = !N && obs().length > 5 && (!S.cfg.respaldo || dias(S.cfg.respaldo, h) > 14);
+  const pend = insps().find(i => !i.listo && !i.demo && puede(i)) || insps().find(i => !i.listo && puede(i)), crea = puedeCrear(), porA = porAprobar(), ult = semanasBpm(1)[0], meta = S.cfg.metaBpm / 100;
   return `${cab(S.cfg.planta || 'BPM y PHS', fLarga(h))}
   ${S.instalable ? '<button class="banner" data-act="instalar">Toca aquí para instalar la app en tu celular</button>' : ''}
   ${S.nueva ? '<button class="banner" data-act="aplicar">Hay una versión nueva. Toca para actualizar ahora.</button>' : ''}
   ${demos().length ? `<button class="banner" data-act="demo-borrar">Estás viendo ${demos().length} datos de ejemplo, no son registros reales. Toca para borrarlos.</button>` : ''}
-  ${avisar ? `<button class="banner" data-act="respaldo">${S.cfg.respaldo ? `Tu última copia de seguridad fue hace ${dias(S.cfg.respaldo, h)} días` : 'Todavía no tienes una copia de seguridad'}. Toca para guardarla ahora.</button>` : ''}
+  ${porA.length ? `<button class="banner" data-act="usuarios">${porA.length === 1 ? `${esc(porA[0].nombre)} pide usar la app` : `${porA.length} personas piden usar la app`}. Toca para aceptar o rechazar.</button>` : ''}
   ${N ? nubeFalla() ? `<button class="banner" data-act="nube-ver">La copia automática no está funcionando. ${esc(N.error)} Toca para revisar.</button>` : `<button class="nube" data-act="nube-ver"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19a5 5 0 0 1-.5-9.970A6 6 0 0 1 18 10a4.500 4.500 0 0 1 0 9zM9 14l2 2 4-4"/></svg><span class="nube-est">${esc(estadoN())}</span></button>` : ''}
-  <button class="principal" data-act="${pend ? 'insp-abrir' : 'insp-nueva'}" ${pend ? `data-id="${esc(pend.id)}"` : ''}>${ic('check')}<span><b>${pend ? 'Continuar inspección' : 'Nueva inspección BPM'}</b>${pend ? `${Object.keys(respDe(pend)).length} de ${ITEMS.length} ítems, del ${fCorta(pend.fecha)}` : `Checklist de ${ITEMS.length} ítems`}</span></button>
+  ${crea ? `<button class="principal" data-act="${pend ? 'insp-abrir' : 'insp-nueva'}" ${pend ? `data-id="${esc(pend.id)}"` : ''}>${ic('check')}<span><b>${pend ? 'Continuar inspección' : 'Nueva inspección BPM'}</b>${pend ? `${Object.keys(respDe(pend)).length} de ${ITEMS.length} ítems, del ${fCorta(pend.fecha)}` : `Checklist de ${ITEMS.length} ítems`}</span></button>` : ''}
   <div class="tiles">
     <button class="tile ${ult ? ult.p >= meta ? 'bien' : 'mal' : ''}" data-act="nav" data-v="kpi"><span>Cumplimiento</span><b>${ult ? pct(ult.p) : '–'}</b><small>${ult ? `${ult.s}, meta ${S.cfg.metaBpm}%` : 'sin inspecciones'}</small></button>
     <button class="tile" data-act="ir-obs" data-v="abiertas"><span>Abiertas</span><b>${ab.length}</b><small>por cerrar</small></button>
     <button class="tile ${ven ? 'mal' : ''}" data-act="ir-obs" data-v="vencidas"><span>Vencidas</span><b>${ven}</b><small>pasó su fecha</small></button></div>
-  <h2 class="sec">Registrar observación</h2>
-  <div class="tipos">${Object.entries(TIPOS).filter(([k]) => !['registros', 'fifo'].includes(k)).map(([k, t]) => `<button class="tipo" data-act="nueva" data-t="${k}">${ic(k)}${t.n}</button>`).join('')}</div>
+  ${crea ? `<h2 class="sec">Registrar observación</h2>
+  <div class="tipos">${Object.entries(TIPOS).filter(([k]) => !['registros', 'fifo'].includes(k)).map(([k, t]) => `<button class="tipo" data-act="nueva" data-t="${k}">${ic(k)}${t.n}</button>`).join('')}</div>` : ''}
   <button class="btn" style="margin-top:12px" data-act="informe">Generar informe PDF</button>
   <h2 class="sec">Por resolver ${ab.length > 4 ? '<button data-act="ir-obs" data-v="abiertas">Ver todas</button>' : ''}</h2>
   ${listaObs(ab.slice(0, 4), obs().length ? 'No hay observaciones abiertas.' : 'Aquí aparecerán las observaciones que falten cerrar.')}`;
@@ -313,7 +317,7 @@ function vObs() {
 function vInsps() {
   const l = insps();
   return `${cab('Checklist', 'Inspecciones de BPM y PHS')}
-  <button class="principal" data-act="insp-nueva">${ic('check')}<span><b>Nueva inspección BPM</b>${ITEMS.length} ítems en 6 categorías</span></button>
+  ${puedeCrear() ? `<button class="principal" data-act="insp-nueva">${ic('check')}<span><b>Nueva inspección BPM</b>${ITEMS.length} ítems en 6 categorías</span></button>` : ''}
   <h2 class="sec">Inspecciones</h2>
   ${l.length ? `<div class="lista">${l.slice(0, S.max).map(i => { const p = pctInsp(i), ok = p != null && p >= S.cfg.metaBpm / 100;
     return `<button class="rec" data-act="${i.pct != null ? 'insp-hist' : 'insp-abrir'}" data-id="${esc(i.id)}">${ic('check')}<span class="rec-main"><b>${semTxt(i.fecha)}, ${fLarga(i.fecha)}${i.demo ? ' (ejemplo)' : ''}</b><small>${i.pct != null ? 'Importada del Excel (solo resultado)' : i.listo ? `${obsItem(i.id).length} observaciones, turno ${esc((i.turno || '').toLowerCase())}` : `En curso: ${Object.keys(respDe(i)).length} de ${ITEMS.length}`}</small></span>
@@ -322,20 +326,21 @@ function vInsps() {
 
 function vInsp() {
   const i = S.recs.get(S.insp); if (!i) { S.view = 'insps'; return vInsps(); }
-  const R = respDe(i), n = Object.keys(R).length, p = pctInsp(i); let cat = '';
+  const R = respDe(i), n = Object.keys(R).length, p = pctInsp(i), mia = puede(i), no = mia ? '' : 'disabled'; let cat = '';
   return `${cab((i.listo ? 'Inspección terminada' : 'Inspección BPM') + (i.demo ? ' (ejemplo)' : ''), fLarga(i.fecha))}
-  <div class="dos"><label class="campo"><span>Fecha</span><input type="date" data-ins="fecha" value="${i.fecha}" max="${hoyISO()}"></label>
-  <label class="campo"><span>Turno</span><select data-ins="turno">${['Día', 'Noche'].map(t => `<option ${i.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+  ${mia ? '' : `<p class="ayuda">${quien(i) ? `La registró ${esc(quien(i))}. ` : ''}Puedes verla, pero no cambiarla.</p>`}
+  <div class="dos"><label class="campo"><span>Fecha</span><input type="date" data-ins="fecha" ${no} value="${i.fecha}" max="${hoyISO()}"></label>
+  <label class="campo"><span>Turno</span><select data-ins="turno" ${no}>${['Día', 'Noche'].map(t => `<option ${i.turno === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
   <div class="prog"><div class="prog-t"><span>${n} de ${ITEMS.length} ítems</span><span>${p == null ? '' : pct(p) + ' de cumplimiento'}</span></div><div class="barra"><i style="width:${n / ITEMS.length * 100}%"></i></div></div>
   ${ITEMS.map(it => {
     const r = R[it.n], os = obsItem(i.id, it.n).reverse(), t = it.cat !== cat ? `<h2 class="sec">${cat = it.cat}</h2>` : '', falta = S.falta && (!r || (r === 'nc' && !os.length));
     return `${t}<div class="item ${falta ? 'falta' : ''}" id="it${it.n}"><p>${it.n}. ${esc(it.t)}</p>
-    <div class="resp">${[['c', 'Cumple'], ['nc', 'No cumple'], ...(r === 'na' ? [['na', 'N/A']] : [])].map(([k, l]) => `<button class="${k} ${r === k ? 'on' : ''}" aria-pressed="${r === k}" data-act="resp" data-n="${it.n}" data-v="${k}">${l}</button>`).join('')}</div>
+    <div class="resp">${[['c', 'Cumple'], ['nc', 'No cumple'], ...(r === 'na' ? [['na', 'N/A']] : [])].map(([k, l]) => `<button class="${k} ${r === k ? 'on' : ''}" aria-pressed="${r === k}" data-act="resp" ${no} data-n="${it.n}" data-v="${k}">${l}</button>`).join('')}</div>
     ${os.map((o, k) => `<button class="mini" data-act="ver" data-id="${esc(o.id)}"><b>${k + 1}.</b> ${esc(titulo(o))}<br><small>${fNum(o.fecha)}</small> <span class="est ${estado(o)}">${EST[estado(o)]}</span></button>`).join('')}
-    ${r === 'nc' || r === 'c' ? `<button class="link" data-act="nueva-item" data-n="${it.n}">+ ${os.length ? 'Otra observación' : r === 'nc' ? 'Describir la observación' : 'Observación corregida en el momento'}</button>` : ''}</div>`;
+    ${mia && (r === 'nc' || r === 'c') ? `<button class="link" data-act="nueva-item" data-n="${it.n}">+ ${os.length ? 'Otra observación' : r === 'nc' ? 'Describir la observación' : 'Observación corregida en el momento'}</button>` : ''}</div>`;
   }).join('')}
-  <div class="fila-btns">${i.listo ? `<button class="btn pri" data-act="insp-pdf" data-id="${esc(i.id)}">PDF del checklist</button>` : '<button class="btn pri" data-act="insp-fin">Terminar inspección</button>'}</div>
-  <div class="fila-btns"><button class="btn peligro" data-act="insp-borrar">Eliminar inspección</button></div>`;
+  <div class="fila-btns">${i.listo ? `<button class="btn pri" data-act="insp-pdf" data-id="${esc(i.id)}">PDF del checklist</button>` : mia ? '<button class="btn pri" data-act="insp-fin">Terminar inspección</button>' : ''}</div>
+  ${mia ? '<div class="fila-btns"><button class="btn peligro" data-act="insp-borrar">Eliminar inspección</button></div>' : ''}`;
 }
 
 /* Gráficos: las barras y la línea del Pareto comparten un solo eje (0 a 100%). */
@@ -380,25 +385,25 @@ function vKpi() {
 }
 
 function vAjustes() {
-  const c = S.cfg;
+  const c = S.cfg, ad = esAdmin();
   return `${cab('Ajustes', `Versión ${VERSION}, ${S.recs.size} registros`)}
+  ${ad ? `<div class="card"><h3>Usuarios</h3><p class="ayuda">${txtUsuarios()}. Tú decides quién usa la app.</p><button class="btn pri" data-act="usuarios">Ver usuarios</button></div>` : ''}
   <div class="card"><h3>Datos del informe</h3>
-    <label class="campo"><span>Planta</span><input id="c-planta" value="${esc(c.planta)}"></label>
+    ${ad ? `<label class="campo"><span>Planta</span><input id="c-planta" value="${esc(c.planta)}"></label>` : ''}
     <label class="campo"><span>Responsable de la inspección</span><input id="c-inspector" value="${esc(c.inspector)}" autocapitalize="words"></label>
-    <label class="campo"><span>Jefe o supervisor de Calidad (opcional)</span><input id="c-jefe" value="${esc(c.jefe)}" autocapitalize="words"></label></div>
-  <div class="card"><h3>Metas</h3><div class="dos" style="margin-top:8px"><label class="campo"><span>Checklist BPM y PHS (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
+    ${ad ? `<label class="campo"><span>Jefe o supervisor de Calidad (opcional)</span><input id="c-jefe" value="${esc(c.jefe)}" autocapitalize="words"></label>` : ''}</div>
+  ${ad ? `<div class="card"><h3>Metas</h3><div class="dos" style="margin-top:8px"><label class="campo"><span>Checklist BPM y PHS (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
     <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div></div>
-  <div class="card"><h3>Áreas de la planta</h3><p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7">${esc(c.areas.join('\n'))}</textarea></div>
+  <div class="card"><h3>Áreas de la planta</h3><p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7">${esc(c.areas.join('\n'))}</textarea></div>` : ''}
   <button class="btn pri" data-act="cfg-guardar">Guardar ajustes</button>
   ${vNube()}
-  <div class="card"><h3>${N ? 'Copia en un archivo' : 'Copia de seguridad'}</h3><p class="ayuda">${N ? 'Opcional: tus datos ya se guardan solos en Google.' : 'Los datos y las fotos viven solo en este celular. Guarda una copia cada semana en Drive.'} ${c.respaldo ? 'Última copia: ' + fNum(c.respaldo) + '.' : ''}</p>
+  ${ad ? `<div class="card"><h3>Copia en un archivo</h3><p class="ayuda">Opcional: tus datos ya se guardan solos en Google. ${c.respaldo ? 'Última copia: ' + fNum(c.respaldo) + '.' : ''}</p>
     <button class="btn" data-act="respaldo">Guardar copia de seguridad</button>
-    <button class="btn" style="margin-top:10px" data-act="restaurar">Cargar una copia o el historial</button></div>
+    <button class="btn" style="margin-top:10px" data-act="restaurar">Cargar una copia o el historial</button></div>` : ''}
   <div class="card"><h3>Llevar a Excel</h3><p class="ayuda">Mismas columnas que tus hojas «Observaciones» y «BPM del personal».</p>
     <div class="fila-btns"><button class="btn" data-act="csv" data-v="obs">Observaciones</button><button class="btn" data-act="csv" data-v="pers">Personal</button></div></div>
   ${NAT && NAT.buscarVersion ? `<button class="btn" style="margin-bottom:10px" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}
-  <div class="card"><h3>Mejorar texto con IA</h3>${ayudaIA}${IA.clave ? '<p><b>Activada en este celular.</b></p><button class="btn" data-act="ia-quitar">Quitar la clave</button>' : `${campoIA}<button class="btn" data-act="ia-guardar">Guardar clave</button>`}</div>
-  <button class="btn peligro" data-act="borrar-todo">Borrar todos los datos</button>`;
+  <div class="card"><h3>Mejorar texto con IA</h3>${ayudaIA}${IA.clave ? '<p><b>Activada en este celular.</b></p><button class="btn" data-act="ia-quitar">Quitar la clave</button>' : `${campoIA}<button class="btn" data-act="ia-guardar">Guardar clave</button>`}</div>`;
 }
 
 /* ================= Ventana inferior ================= */
@@ -455,7 +460,8 @@ function pintarObs() {
 }
 const sugPersonas = () => { const q = norm(F.persona), l = frecuentes('persona').filter(v => !q || (norm(v).includes(q) && norm(v) !== q)).slice(0, 8); return l.length ? chips('persona', l, F.persona) : ''; };
 async function guardarObs() {
-  leer(); const p = F.clase === 'personal', h = hoyISO();
+  leer(); const p = F.clase === 'personal', h = hoyISO(), mio = S.recs.get(F.id);
+  if (mio ? !puede(mio) : !puedeCrear()) return errorForm(SIN_PERMISO);
   if (p && !F.persona.trim()) return errorForm('Escribe el nombre de la persona.');
   if (!p && F.desc.trim().length < 4) return errorForm('Describe qué observaste.');
   if (!p && !F.insp && F.nuevo && (F.item == null || F.item === '')) return errorForm('Elige el ítem del checklist o «No corresponde a ningún ítem».');
@@ -477,11 +483,11 @@ function verObs(o) {
   abrirHoja(`${cabHoja(o.clase === 'personal' ? o.incidencia : TIPOS[o.clase].t)}
   <span class="est ${e}">${EST[e]}</span>${repetidas().has(o.id) ? ' <span class="est vencido">Se repite en 30 días</span>' : ''}${o.demo ? ' <span class="est abierto">Dato de ejemplo</span>' : ''}
   <p style="font-size:18px;font-weight:600;white-space:pre-line">${esc(titulo(o))}</p>${htmlFotos(o.fotos)}
-  <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Ítem del checklist', o.item ? `${o.item}. ${ITEMS[o.item - 1].t}` : '')}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}</div>
+  <div class="card">${D('Fecha', `${fNum(o.fecha)} (${semTxt(o.fecha)})`)}${D('Categoría', o.cat)}${D('Ítem del checklist', o.item ? `${o.item}. ${ITEMS[o.item - 1].t}` : '')}${D('Área', o.area)}${D('Turno', o.turno)}${D('Responsable', o.resp)}${D('Compromiso', o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso))}${D('Cerrada', o.estado === 'cerrado' ? fNum(o.cierre) || 'sin fecha' : '')}${D('Acción correctiva', o.accion)}${D('Registrada por', quien(o))}</div>
   ${(o.fotosCierre || []).length ? `<span class="etq">Después de corregir</span>${htmlFotos(o.fotosCierre)}` : ''}
-  ${o.estado !== 'cerrado' ? `<button class="btn pri" data-act="cierre" data-id="${esc(o.id)}">Cerrar observación</button>` : `<button class="btn" data-act="reabrir" data-id="${esc(o.id)}">Volver a abrir</button>`}
-  <div class="fila-btns"><button class="btn" data-act="compartir" data-id="${esc(o.id)}">Compartir</button><button class="btn" data-act="editar" data-id="${esc(o.id)}">Editar</button></div>
-  <div class="fila-btns"><button class="btn peligro" data-act="obs-borrar" data-id="${esc(o.id)}">Eliminar</button></div>`);
+  ${!puede(o) ? '<p class="ayuda">Puedes verla, pero no cambiarla.</p>' : o.estado !== 'cerrado' ? `<button class="btn pri" data-act="cierre" data-id="${esc(o.id)}">Cerrar observación</button>` : `<button class="btn" data-act="reabrir" data-id="${esc(o.id)}">Volver a abrir</button>`}
+  <div class="fila-btns"><button class="btn" data-act="compartir" data-id="${esc(o.id)}">Compartir</button>${puede(o) ? `<button class="btn" data-act="editar" data-id="${esc(o.id)}">Editar</button>` : ''}</div>
+  ${puede(o) ? `<div class="fila-btns"><button class="btn peligro" data-act="obs-borrar" data-id="${esc(o.id)}">Eliminar</button></div>` : ''}`);
 }
 function pintarCierre() {
   const o = S.recs.get(F.id);
@@ -743,7 +749,7 @@ function csv(modo) {
    pend: cambios sin enviar, con el registro tal como estaba en la hoja (null = la hoja no lo tenía); f: fotos que ya están en Drive. */
 let N = null, sincro = null, relojN = 0, hace = '', sinFoto = {};
 const nubeVa = () => !NAT || !!NAT.nube;   // los APK anteriores al 1.12 no dejan conectarse a la hoja
-const nPend = () => N ? Object.keys(N.pend).length : 0;
+const nPend = () => N && N.perm !== 'ver' ? Object.keys(N.pend).length : 0;   // con «Solo ver» no se envía nada
 const clon = x => JSON.parse(JSON.stringify(x));
 const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(c => [c, x[c]])) : x);
 const igual = (a, b) => a === b || canon(a) === canon(b);
@@ -770,10 +776,12 @@ function unir(b, l, r) {
 }
 async function pedirN(m, x) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), 90000); let txt, j;
-  try { txt = await (await fetch(m.url, {method: 'POST', body: JSON.stringify({clave: m.clave, ...x}), signal: c.signal, referrerPolicy: 'no-referrer'})).text(); }
+  try { txt = await (await fetch(m.url, {method: 'POST', body: JSON.stringify({clave: m.clave, uid: m.uid, tok: m.tok, nombre: m.nombre, ...x}), signal: c.signal, referrerPolicy: 'no-referrer'})).text(); }
   catch (e) { throw Object.assign(new Error('No hay conexión con Google. Revisa tu internet.'), {red: true}); } finally { clearTimeout(t); }
   try { j = JSON.parse(txt); } catch (e) { throw new Error('Google no respondió como se espera. Revisa la dirección y que el acceso sea «Cualquier persona».'); }
-  if (!j.ok) throw Object.assign(new Error(j.error || 'La hoja respondió con un error.'), {red: j.codigo === 'ocupado'});
+  if (j.codigo === 'clave' && N === m) j.yo = {estado: 'rechazado', permiso: ''};   // ya no está en la lista y su código no sirve
+  if (j.yo && N === m) await recibirAcceso(m, j);
+  if (!j.ok) throw Object.assign(new Error(j.error || 'La hoja respondió con un error.'), {red: j.codigo === 'ocupado', acceso: j.codigo === 'acceso', yo: j.yo});
   return j;
 }
 /* No se cambian los registros mientras hay una ventana abierta o ajustes sin guardar. */
@@ -781,8 +789,10 @@ const ocupado = () => !$('#hoja').hidden || $$('#vista input, #vista textarea').
 const pronto = (ms = 1500) => { clearTimeout(relojN); if (N) relojN = setTimeout(sincronizar, ms); };
 const reiniciarN = m => { Object.assign(m, {desde: 0, v: {}, f: {}, pend: {cfg: null}, cfg: recCfg()}); for (const r of S.recs.values()) if (!r.demo) m.pend[r.id] = null; };
 function aplicarN(m, env, j) {
-  const poner = [], quitar = [], sobran = []; let llego = 0, unio = false;
+  const poner = [], quitar = [], sobran = []; let llego = 0, unio = false, rechazo = false;
   for (const c of env) if (j.aceptados[c.id]) { m.v[c.id] = j.aceptados[c.id]; mismo(localDe(c.id) || {id: c.id, del: 1}, c.r) ? delete m.pend[c.id] : m.pend[c.id] = c.r; }
+  /* Cambios que el permiso no deja hacer: manda lo que tiene la hoja. */
+  if (m.perm !== 'ver') for (const id of j.rechazados || []) { delete m.pend[id]; rechazo = true; }
   for (const {v, r} of j.registros) {
     const id = r.id, l = localDe(id) || {id, del: 1}; let x = r; m.v[id] = v;
     if (id in m.pend) { x = unir(m.pend[id], l, r); if (mismo(x, r)) delete m.pend[id]; else { m.pend[id] = r; unio = true; } }
@@ -791,21 +801,23 @@ function aplicarN(m, env, j) {
     const quedan = x.del ? [] : fotosDe(x); sobran.push(...fotosDe(l).filter(f => !quedan.includes(f)));
     if (x.del) { S.recs.delete(id); quitar.push(id); } else { S.recs.set(id, x); poner.push(x); }
   }
-  m.desde = j.seq; return {poner, quitar, sobran, llego, unio};
+  m.desde = j.seq; if (rechazo && env.some(c => c.id !== 'cfg' && j.rechazados.includes(c.id))) toast('Algunos cambios no se guardaron: tu permiso no lo permite', 4500); return {poner, quitar, sobran, llego, unio};
 }
 /* Envía los cambios, trae los de los demás y luego pasa las fotos. Se llama al abrir la app, al volver a ella, después de guardar y cada 30 segundos. */
 function sincronizar() {
-  if (!N || !nubeVa() || ocupado()) return Promise.resolve(false);
+  if (!N || !nubeVa()) return Promise.resolve(false);
+  if (N.estado !== 'activo' || puerta() || (ocupado() && Date.now() - (N.ok || 0) > 12e4)) return comprobar();
+  if (ocupado()) return Promise.resolve(false);
   return sincro ||= (async () => {
     const m = N; let llego = 0, unio = false, bien = false;
     try {
       for (let i = 0; i < 500 && !bien; i++) {
         if (ocupado()) return false;
-        const env = Object.keys(m.pend).slice(0, 100).map(id => ({id, v: m.v[id] || 0, r: clon(localDe(id) || {id, del: 1, act: Date.now()})}));
+        const env = (m.perm === 'ver' ? [] : Object.keys(m.pend)).slice(0, 100).map(id => ({id, v: m.v[id] || 0, r: clon(localDe(id) || {id, del: 1, act: Date.now()})}));
         if (env.length) hace = 'Guardando…'; pintaN();
         const j = await pedirN(m, {accion: 'sinc', desde: m.desde, cambios: env});
         if (N !== m || ocupado()) return false;   // si Google ya guardó algo, la próxima vez se reconoce como igual
-        if (j.id !== m.id) { m.id = j.id; reiniciarN(m); continue; }   // es otra hoja: se envía todo de nuevo
+        if (j.id !== m.id) { m.id = j.id; reiniciarN(m); continue; }   if (j.url) m.hoja = j.url;   // es otra hoja: se envía todo de nuevo
         const a = aplicarN(m, env, j); llego += a.llego; unio ||= a.unio; invalidar();
         try { await DB.lote(a.poner, a.quitar, a.sobran); } catch (e) { await leerTodo(); throw new Error('No se pudo guardar. Revisa el espacio del celular.'); }
         if (j.mas || nPend()) continue;
@@ -815,7 +827,7 @@ function sincronizar() {
       await DB.lote();
       if (unio) await revisarListas();
       return bien;
-    } catch (e) { if (N === m) { m.error = e.message; m.red = !!e.red; await DB.lote().catch(() => {}); } return false; }
+    } catch (e) { if (N === m && !e.acceso) { m.error = e.message; m.red = !!e.red; await DB.lote().catch(() => {}); } return false; }
     finally { sincro = null; hace = ''; if (llego) refrescar(); if (nPend() && !N.error && !ocupado()) pronto(); pintaN(); }
   })();
 }
@@ -823,7 +835,7 @@ function refrescar() { if (S.view === 'insp' && !S.recs.has(S.insp)) return irA(
 const fotosUsadas = () => [...new Set([...S.recs.values()].filter(r => !r.demo).sort((a, b) => b.fecha.localeCompare(a.fecha)).flatMap(fotosDe))];
 /* Devuelve false si aparecieron cambios por enviar: van antes que las fotos. */
 async function pasarFotos(m) {
-  const hay = new Set(await DB.claves('fotos')), usa = fotosUsadas(), sube = usa.filter(id => hay.has(id) && !m.f[id]), baja = usa.filter(id => !hay.has(id) && !(sinFoto[id] > Date.now() - 6e5));
+  const hay = new Set(await DB.claves('fotos')), usa = fotosUsadas(), sube = m.perm === 'ver' ? [] : usa.filter(id => hay.has(id) && !m.f[id]), baja = usa.filter(id => !hay.has(id) && !(sinFoto[id] > Date.now() - 6e5));
   for (let i = 0; i < sube.length; i++) {
     if (N !== m) return true; if (nPend()) return false; hace = `Guardando fotos: faltan ${sube.length - i}`; pintaN();
     const f = await DB.get('fotos', sube[i]); if (!f) continue; const r = [...S.recs.values()].find(x => fotosDe(x).includes(f.id));
@@ -849,34 +861,108 @@ function estadoN() {
 }
 function pintaN() { if (!N) return; $$('.nube-est').forEach(e => { e.textContent = estadoN(); }); }
 const nubeFalla = () => N && N.error && Date.now() - (N.hora || N.alta) > (N.red ? 1728e5 : 36e5);
-const campoN = `<label class="campo"><span>Código para conectar, o dirección que termina en /exec</span><input id="n-url" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-  <label class="campo"><span>Clave (solo si pegaste la dirección)</span><input id="n-clave" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label><p class="error" id="f-error"></p>`;
-const vNube = () => `<div class="card"><h3>Copia automática y otros celulares</h3>${!nubeVa() ? '<p class="ayuda">Para usarla, instala el APK 1.12.0 encima del actual, sin desinstalarlo. Tus registros se conservan.</p>'
-  : !N ? '<p class="ayuda">Guarda solos tus registros y fotos en tu cuenta de Google. Los celulares que conectes ven y pueden cambiar la misma información.</p><button class="btn pri" data-act="nube-abrir">Conectar</button>'
-  : `<p><b class="nube-est">${esc(estadoN())}</b></p><p class="ayuda">Cada cambio se guarda solo. Sin internet, se envía cuando vuelve la señal.</p>
-    <button class="btn" data-act="nube-ya">Sincronizar ahora</button><button class="btn" style="margin-top:10px" data-act="nube-otro">Conectar otro celular</button>
-    <a class="btn" style="margin-top:10px" href="${esc(N.hoja)}" target="_blank" rel="noopener noreferrer">Abrir mi hoja de Google</a><button class="btn peligro" style="margin-top:10px" data-act="nube-quitar">Desconectar este celular</button>`}</div>`;
-function abrirNube() { F = null; abrirHoja(`${cabHoja('Conectar este celular')}<p>Si ya usas la app en otro celular, ahí toca <b>Ajustes, Conectar otro celular</b> y pega aquí el código.</p>${campoN}<button class="btn pri" id="b-con" data-act="nube-conectar">Conectar</button>`); }
-const codigoN = () => 'BPMPHS-' + btoa(JSON.stringify([N.url, N.clave]));
-async function conectarN() {
-  let url = $('#n-url').value.trim(), clave = $('#n-clave').value.trim(); const k = url.match(/BPMPHS-([\w+/=]+)/);
-  if (k) try { [url, clave] = JSON.parse(atob(k[1])); } catch (e) { return errorForm('El código está incompleto. Cópialo otra vez.'); }
-  if (!/^https:\/\/script\.google\.com\/(a\/)?macros\/[\w.\/-]+\/exec$/.test(url)) return errorForm('Pega el código completo o la dirección que termina en /exec.');
-  if (!clave) return errorForm('Escribe la clave.');
-  const b = $('#b-con'); b.disabled = true; b.textContent = 'Conectando…'; const libre = () => { b.disabled = false; b.textContent = 'Conectar'; };
-  let j; try { j = await pedirN({url, clave}, {accion: 'hola'}); } catch (e) { libre(); return errorForm(e.message); } libre();
-  const n = [...S.recs.values()].filter(r => !r.demo).length;
-  if (j.registros && n && !confirm(`La hoja tiene ${j.registros} registros y este celular ${n}. Se juntarán y todos los celulares conectados verán lo mismo. ¿Continuar?`)) return;
-  const m = {url, clave, id: j.id, hoja: j.url, alta: Date.now(), hora: 0, error: '', red: false}; reiniciarN(m); N = m; sinFoto = {}; S.cfg.visto = 1;
-  try { await DB.lote(); } catch (e) { N = null; return errorForm('No se pudo guardar. Revisa el espacio del celular.'); }
-  cerrarHoja(); render(); toast('Conectado. Sincronizando…', 3500); pronto(300);
+const vNube = () => `<div class="card"><h3>Copia automática</h3><p><b class="nube-est">${esc(estadoN())}</b></p><p class="ayuda">Cada cambio se guarda solo. Sin internet, se envía cuando vuelve la señal.${N.perm === 'admin' ? '' : ` Tu permiso: ${PERM[N.perm]}.`}</p>
+    <button class="btn" data-act="nube-ya">Sincronizar ahora</button>${esAdmin() && N.hoja ? `<a class="btn" style="margin-top:10px" href="${esc(N.hoja)}" target="_blank" rel="noopener noreferrer">Abrir mi hoja de Google</a>` : ''}</div>`;
+
+/* ================= Acceso y usuarios =================
+   La app solo abre si el administrador aceptó este celular. La hoja decide quién entra y qué puede cambiar (Codigo.gs, entrar_ y puede_);
+   aquí solo se muestra u oculta lo que corresponde. uid y tok identifican a este celular; ok: última vez que Google confirmó el acceso. */
+const PERM = {reg: 'Registrar', ver: 'Solo ver', admin: 'Administrador'}, SIN_PERMISO = 'Tu permiso no deja cambiar este registro', DIAS_SIN_RED = 3;
+const esAdmin = () => !!N && N.perm === 'admin';
+const puedeCrear = () => !N || N.perm !== 'ver';
+const puede = r => !N || !N.perm || r.demo || esAdmin() || (N.perm === 'reg' && r.por === N.uid);
+const quien = r => r.por ? ((N && N.us || []).find(u => u.id === r.por) || {}).nombre || r.porN || '' : '';
+const porAprobar = () => esAdmin() ? (N.us || []).filter(u => u.estado === 'pendiente') : [];
+const llaveNueva = () => [...crypto.getRandomValues(new Uint8Array(24))].map(x => x.toString(16).padStart(2, '0')).join('');
+/* Qué pantalla de bloqueo corresponde; vacío = puede usar la app. Atrasar el reloj no alarga el plazo. */
+function puerta() {
+  if (!N) return 'pedir'; if (['pendiente', 'rechazado', 'bloqueado'].includes(N.estado)) return N.estado;
+  return Math.max(Date.now(), N.reloj || 0) - (N.ok || 0) > DIAS_SIN_RED * 864e5 && $('#hoja').hidden ? 'red' : '';   // no corta lo que se está escribiendo
 }
-async function otroCelular() {
-  if (!confirm('Se compartirá un código que da acceso a todos los registros, nombres y fotos. Envíalo solo a tus celulares o a alguien autorizado. ¿Continuar?')) return;
-  const t = codigoN(); if (NAT) { NAT.iniciar(); if (!NAT.compartir(t)) toast('No se pudo compartir el código', 3500); return; }
+const SELLO = {pedir: ['', '<path d="M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z"/>'], pendiente: ['ojo', '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'], bloqueado: ['mal', '<circle cx="12" cy="12" r="9"/><path d="M5.700 5.700l12.600 12.600"/>'],
+  red: ['ojo', '<path d="M3 3l18 18M8.500 16a5 5 0 0 1 7 0M5 12.500a10 10 0 0 1 4-2.400M19 12.500a10 10 0 0 0-5-2.700M12 19.500h.01"/>']};
+SELLO.rechazado = SELLO.bloqueado;
+function vPuerta(k) {
+  const [c, d] = SELLO[k], otro = '<button class="btn" style="margin-top:10px" data-act="acc-otro">Usar otro código</button>', p = (t, x, b = '') => `<div class="puerta"><div class="sello ${c}"><svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg></div><h1>${t}</h1><p>${x}</p>${b}</div>`;
+  if (k === 'pedir') return !nubeVa() ? p('Instala la versión nueva', 'Instala el APK 1.12.0 o posterior encima del actual, sin desinstalarlo. Tus registros se conservan.')
+    : p('Pide acceso para usar la app', 'El administrador debe aceptarte antes de empezar.', `<label class="campo"><span>Tu nombre y apellido</span><input id="n-nombre" value="${esc(S.cfg.inspector)}" maxlength="60" autocapitalize="words" autocomplete="name"></label>
+      <label class="campo"><span>Código que te dio el administrador</span><input id="n-url" autocomplete="off" autocapitalize="off" spellcheck="false"></label><p class="error" id="f-error"></p><button class="btn pri" id="b-con" data-act="acc-pedir">Pedir acceso</button>`);
+  if (k === 'pendiente') return p('Esperando aprobación', `${esc(N.nombre)}, tu solicitud ya se envió. La app se abrirá cuando el administrador te acepte.`, `<button class="btn" data-act="acc-revisar">Revisar ahora</button>${otro}`);
+  if (k === 'rechazado') return p('Sin acceso', 'El administrador no aceptó este celular o lo quitó de la lista. Consulta con el administrador o usa otro código.', otro);
+  if (k === 'bloqueado') return p('Acceso bloqueado', 'Este celular ya no puede usar la app. Consulta con el administrador.');
+  return p('Conéctate a internet', `Pasaron ${DIAS_SIN_RED} días sin comprobar tu acceso. Conéctate para continuar. Tus registros sin enviar siguen guardados.`, '<button class="btn pri" data-act="acc-revisar">Comprobar acceso</button>');
+}
+/* Aplica lo que la hoja responde sobre este celular. */
+async function recibirAcceso(m, j) {
+  const antes = m.estado, {estado, permiso, nombre} = j.yo;
+  if (estado === 'bloqueado') { if (antes !== 'bloqueado') await vaciar(m); return; }
+  const entra = estado === 'activo' && antes !== 'activo', cambia = m.perm !== permiso || antes !== estado, us = j.usuarios || null;
+  Object.assign(m, {estado, perm: permiso, nombre: nombre || m.nombre}); if (j.clave) m.clave = j.clave;
+  if (estado === 'activo') { m.ok = m.reloj = Date.now(); m.error = ''; }
+  const lista = !igual(us, m.us || null); m.us = us; const poner = [];
+  if (permiso !== 'admin') { delete m.pend.cfg; m.hoja = ''; }
+  if (cambia && estado === 'activo' && permiso === 'reg') for (const r of S.recs.values()) if (!r.por && !r.demo && m.pend[r.id] === null) { Object.assign(r, {por: m.uid, porN: m.nombre}); poner.push(r); }   // lo que ya tenía este celular es suyo
+  await DB.lote(poner);
+  if (puerta() !== S.puerta) { render(); if (entra && antes) toast('Tu acceso está activo'); } else if (!ocupado() && (cambia || (lista && ['inicio', 'ajustes', 'usuarios'].includes(S.view)))) refrescar();
+}
+/* Al bloquear: borra de este celular los registros, las fotos, el borrador, los ajustes y la clave de IA. */
+async function vaciar(m) {
+  const {url, clave, uid, tok, nombre, id} = m; N = {url, clave, uid, tok, nombre, id, estado: 'bloqueado', perm: '', desde: 0, v: {}, f: {}, pend: {}, hora: 0, error: '', red: false}; clearTimeout(relojN);
+  if (F) F = null; S.recs = new Map(); S.cfg = {...CFG0}; IA.clave = ''; for (const u of S.urls.values()) URL.revokeObjectURL(u); S.urls.clear(); listo = null; invalidar(); render();
+  await new Promise((res, rej) => { const t = DB.db.transaction(['rec', 'fotos', 'kv'], 'readwrite'); ['rec', 'fotos', 'kv'].forEach(k => t.objectStore(k).clear()); t.objectStore('kv').put(N, 'nube'); t.oncomplete = () => res(); t.onerror = t.onabort = () => rej(t.error); });
+}
+/* Pregunta solo por el acceso, sin tocar los registros: en las pantallas de bloqueo, o si hay una ventana abierta mucho rato. */
+let comprueba = null;
+const comprobar = () => comprueba ||= (async () => {
+  const m = N;
+  try { const j = await pedirN(m, {accion: 'hola'}); if (N !== m) return false; if (!j.yo) throw new Error('Falta actualizar el código de la hoja de Google.'); if (!m.id || !('cfg' in m.pend) && !m.desde) { m.id = j.id; reiniciarN(m); if (m.perm !== 'admin') delete m.pend.cfg; await DB.lote(); } pronto(200); return true; }
+  catch (e) { if (N === m && !e.acceso) { m.error = e.message; m.red = !!e.red; } return false; } finally { comprueba = null; pintaN(); }
+})();
+async function pedirAcceso() {
+  const nombre = $('#n-nombre').value.trim(), k = $('#n-url').value.match(/BPMPHS-([\w+/=]+)/); let url, clave;
+  if (nombre.length < 3) return errorForm('Escribe tu nombre y apellido.'); if (!k) return errorForm('Pega el código completo. Empieza con BPMPHS-');
+  try { [url, clave] = JSON.parse(atob(k[1])); } catch (e) { return errorForm('El código está incompleto. Cópialo otra vez.'); }
+  if (!/^https:\/\/script\.google\.com\/(a\/)?macros\/[\w.\/-]+\/exec$/.test(url) || !clave) return errorForm('El código no es válido. Cópialo otra vez.');
+  const b = $('#b-con'); b.disabled = true; b.textContent = 'Enviando…'; errorForm('');
+  const m = {url, clave, uid: 'u' + uid(), tok: llaveNueva(), nombre, hoja: '', alta: Date.now(), ok: 0, hora: 0, error: '', red: false}; reiniciarN(m);
+  let j, mal; try { j = await pedirN(m, {accion: 'hola'}); } catch (e) { mal = e; }
+  if (mal && !mal.acceso || j && !j.yo) { b.disabled = false; b.textContent = 'Pedir acceso'; return errorForm(mal ? mal.message : 'Falta actualizar el código de la hoja de Google.'); }
+  S.cfg.inspector = nombre; sinFoto = {}; if (j) m.id = j.id; N = m; await recibirAcceso(m, j || {yo: mal.yo}); pronto(200);
+}
+const revisarAcceso = async () => { const b = $('#vista [data-act=acc-revisar]'), t = b.textContent; b.disabled = true; b.textContent = 'Revisando…'; const ok = await comprobar(); if (b.isConnected) { b.disabled = false; b.textContent = t; } if (!ok) toast(N.error || 'Todavía no te han aceptado', 3500); };
+
+const txtUsuarios = () => { const l = N.us || [], a = l.filter(u => u.estado === 'activo').length, p = porAprobar().length; return `${a} con acceso${p ? `, ${p} por aprobar` : ''}`; };
+const estU = u => u.estado === 'activo' ? u.permiso === 'admin' ? ['cerrado', 'Administrador'] : ['cerrado', 'Activo'] : u.estado === 'pendiente' ? ['abierto', 'Por aprobar'] : ['vencido', u.estado === 'bloqueado' ? 'Bloqueado' : 'Rechazado'];
+const segPerm = (u, v) => `<div class="seg">${['reg', 'ver', 'admin'].map(k => `<button class="${v === k ? 'on' : ''}" aria-pressed="${v === k}" data-act="usu-perm" data-id="${esc(u.id)}" data-v="${k}">${PERM[k]}</button>`).join('')}</div>`;
+const AYUDA_PERM = {reg: 'Ve todo y registra. Solo cambia o elimina lo suyo.', ver: 'Ve todo, pero no registra ni cambia nada.', admin: 'Puede cambiar todo y decidir quién entra. Úsalo solo para otro celular tuyo.'};
+function vUsuarios() {
+  if (!esAdmin()) { S.view = 'ajustes'; return vAjustes(); }
+  const l = N.us || [], fila = u => { const [c, t] = estU(u), yo = u.id === N.uid; return `<button class="rec" ${yo ? '' : `data-act="usu-ver" data-id="${esc(u.id)}"`}><span class="rec-main"><b>${esc(u.nombre)}${yo ? ' (tú)' : ''}</b><small>${yo ? 'Este celular' : `${PERM[u.permiso]}. Última conexión: ${fHora(u.ultima)}`}</small></span><span class="est ${c}">${t}</span></button>`; };
+  const con = l.filter(u => u.estado === 'activo').sort((a, b) => (b.id === N.uid) - (a.id === N.uid) || b.ultima - a.ultima), sin = l.filter(u => ['bloqueado', 'rechazado'].includes(u.estado));
+  return `${cab('Usuarios', txtUsuarios())}
+  ${porAprobar().length ? `<h2 class="sec">Por aprobar</h2>${porAprobar().map(u => { const v = (S.perm ||= {})[u.id] || 'reg'; return `<div class="card"><h3>${esc(u.nombre)}</h3><p class="ayuda">Pidió acceso ${fHora(u.alta)}</p><span class="etq">Qué podrá hacer</span>${segPerm(u, v)}<p class="ayuda" style="margin-top:8px">${AYUDA_PERM[v]}</p>
+    <div class="fila-btns"><button class="btn peligro" data-act="usu-estado" data-id="${esc(u.id)}" data-v="rechazado">Rechazar</button><button class="btn pri" data-act="usu-estado" data-id="${esc(u.id)}" data-v="activo">Aceptar</button></div></div>`; }).join('')}` : ''}
+  <h2 class="sec">Con acceso</h2><div class="lista">${con.map(fila).join('')}</div>
+  ${sin.length ? `<h2 class="sec">Sin acceso</h2><div class="lista">${sin.map(fila).join('')}</div>` : ''}
+  <button class="btn" style="margin-top:16px" data-act="invitar">Invitar a alguien</button><p class="ayuda">Comparte el código para pedir acceso. Nadie entra hasta que lo aceptes aquí.</p>`;
+}
+function verUsuario(u) {
+  F = null; const D = (k, v) => `<div class="dato"><span>${k}</span><b>${esc(v)}</b></div>`, act = u.estado === 'activo';
+  abrirHoja(`${cabHoja(u.nombre)}${D('Estado', estU(u)[1])}${D('Pidió acceso', fHora(u.alta))}${D('Última conexión', fHora(u.ultima))}${D('Observaciones registradas', obs().filter(o => o.por === u.id).length)}
+  ${act ? `<span class="etq" style="margin-top:16px">Qué puede hacer</span>${segPerm(u, u.permiso)}<p class="ayuda" style="margin-top:8px">${AYUDA_PERM[u.permiso]}</p>
+    <button class="btn peligro" style="margin-top:18px" data-act="usu-estado" data-id="${esc(u.id)}" data-v="bloqueado">Bloquear acceso</button><p class="ayuda" style="margin-top:8px">La app se cerrará en su celular y se borrarán los datos que tenga ahí. Lo que ya envió se conserva. Lo que no haya enviado se pierde.</p>`
+    : `<button class="btn pri" style="margin-top:18px" data-act="usu-estado" data-id="${esc(u.id)}" data-v="activo">Darle acceso</button>`}`);
+}
+async function cambiarUsuario(id, x, msg) {
+  const u = (N.us || []).find(y => y.id === id); if (!u) return; const m = N;
+  $$('[data-act^=usu-]').forEach(b => { b.disabled = true; });
+  try { await pedirN(m, {accion: 'usuario', id, estado: u.estado, permiso: u.permiso, ...x}); toast(msg, 3500); if (!$('#hoja').hidden) cerrarHoja(); } catch (e) { toast(e.message, 4500); }
+  $$('[data-act^=usu-]').forEach(b => { b.disabled = false; }); if (N === m) render();
+}
+async function invitar() {
+  const t = `Para usar la app BPM y PHS, escribe tu nombre y pega este código: BPMPHS-${btoa(JSON.stringify([N.url, N.clave]))}`; if (NAT) { NAT.iniciar(); if (!NAT.compartir(t)) toast('No se pudo compartir el código', 3500); return; }
   try { if (navigator.share) await navigator.share({text: t}); else { await navigator.clipboard.writeText(t); toast('Código copiado'); } } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir el código', 3500); }
 }
-async function quitarN() { N = null; clearTimeout(relojN); await DB.tx('kv', 'readwrite', s => s.delete('nube')); }
 
 /* ================= Acciones ================= */
 const irA = (v, extra) => { S.view = v; S.max = 40; Object.assign(S, extra || {}); render(); scrollTo(0, 0); };
@@ -910,7 +996,7 @@ const ACC = {
     if (navigator.share) { try { await navigator.share(fs.length && navigator.canShare && navigator.canShare({files: fs}) ? {text: t, files: fs} : {text: t}); return; } catch (e) { if (e.name === 'AbortError') return; } }
     open('https://wa.me/?text=' + encodeURIComponent(t), '_blank', 'noopener');
   },
-  'insp-nueva': () => { const p = insps().find(i => !i.listo); if (p) { abrirInsp(p.id); return toast('Tienes una inspección sin terminar'); } const i = {id: uid(), tipo: 'insp', fecha: hoyISO(), turno: 'Día', resp: {}, listo: false, autor: S.cfg.inspector}; guardar(i); abrirInsp(i.id); },
+  'insp-nueva': () => { const p = insps().find(i => !i.listo && puede(i)); if (!puedeCrear()) return toast(SIN_PERMISO, 3500); if (p) { abrirInsp(p.id); return toast('Tienes una inspección sin terminar'); } const i = {id: uid(), tipo: 'insp', fecha: hoyISO(), turno: 'Día', resp: {}, listo: false, autor: S.cfg.inspector}; guardar(i); abrirInsp(i.id); },
   'insp-abrir': d => abrirInsp(d.id), 'insp-hist': () => toast('De esta semana solo se importó el porcentaje, no el detalle', 3500),
   /* N/A solo se ve en respuestas antiguas. Tocar la opción marcada la borra; una inspección terminada vuelve a «En curso». */
   resp: d => { const i = S.recs.get(S.insp), n = +d.n;
@@ -925,7 +1011,7 @@ const ACC = {
     if (f.length) { S.falta = true; render(); $('#it' + f[0].n).scrollIntoView({block: 'center'}); return toast(R[f[0].n] ? `Falta describir la observación del ítem ${f[0].n}` : `Faltan ${f.length} ítems por completar`, 3500); }
     if (pctInsp(i) == null) return toast('Al menos un ítem debe aplicar', 3500);
     guardar({...i, listo: true}); scrollTo(0, 0); toast(`Inspección terminada: ${pct(pctInsp(i))}`, 3500); },
-  'insp-borrar': async () => { if (!confirm('¿Eliminar esta inspección? Sus observaciones se conservan.')) return; const id = S.insp; marcar(id); S.recs.delete(id); invalidar(); await DB.lote([], [id]); pronto(); history.back(); toast('Inspección eliminada'); },
+  'insp-borrar': async () => { if (!confirm('¿Eliminar esta inspección? Sus observaciones se conservan.')) return; const id = S.insp; if (!puede(S.recs.get(id))) return toast(SIN_PERMISO, 3500); marcar(id); S.recs.delete(id); invalidar(); await DB.lote([], [id]); pronto(); history.back(); toast('Inspección eliminada'); },
   'insp-pdf': d => hojaListo(pdfInsp(S.recs.get(d.id))),
   informe: () => { F = null; abrirInforme(); }, 'inf-rango': d => { const r = rangoInf(d.v); Object.assign(F, {k: d.v, a: r[0], b: r[1]}); abrirInforme(); },
   'inf-crear': async () => { if (!F.a || !F.b || F.a > F.b) return errorForm('Revisa las fechas.'); const b = $('#b-inf'); b.disabled = true; b.textContent = 'Generando…'; try { hojaListo(await informe({...F})); } catch (e) { console.error(e); b.disabled = false; b.textContent = 'Generar PDF'; errorForm('No se pudo generar el PDF. Prueba sin fotos.'); } },
@@ -933,27 +1019,30 @@ const ACC = {
   'arch-compartir': async () => { const r = listo; if (NAT) { if (await aNativo([[r.nombre, r.blob]]) && NAT.compartir('')) hechaCopia(r); else sinEspacio(); return; } try { await navigator.share({files: [new File([r.blob], r.nombre, {type: r.blob.type})], title: r.nombre}); hechaCopia(r); } catch (e) { if (e.name !== 'AbortError') { bajar(r); hechaCopia(r); } } },
   'arch-bajar': async () => { if (NAT) { const r = listo; if (await aNativo([[r.nombre, r.blob]]) && NAT.guardar()) { hechaCopia(r); toast('Guardado en Descargas', 3500); } else sinEspacio(); return; } bajar(listo); hechaCopia(listo); toast('Guardado en Descargas'); },
   aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
-  'nube-bienvenida': () => { S.cfg.planta = $('#b-planta').value.trim(); S.cfg.inspector = $('#b-inspector').value.trim(); abrirNube(); },
-  'nube-abrir': abrirNube, 'nube-conectar': conectarN, 'nube-otro': otroCelular, 'nube-ver': () => irA('ajustes'),
+  'nube-ver': () => irA('ajustes'), usuarios: () => irA('usuarios'), invitar,
+  'acc-pedir': pedirAcceso, 'acc-revisar': revisarAcceso, 'acc-otro': async () => { if (!confirm('¿Usar otro código? Tendrás que pedir acceso otra vez.')) return; N = null; clearTimeout(relojN); await DB.tx('kv', 'readwrite', s => s.delete('nube')); render(); },
+  'usu-ver': d => { const u = N.us.find(x => x.id === d.id); if (u) verUsuario(u); },
+  'usu-perm': d => { const u = N.us.find(x => x.id === d.id); if (!u) return; if (u.estado === 'pendiente') { S.perm[d.id] = d.v; return render(); } if (u.permiso !== d.v && (d.v !== 'admin' || confirm(`${u.nombre} podrá cambiar todo y decidir quién usa la app. ¿Continuar?`))) cambiarUsuario(d.id, {permiso: d.v}, `Permiso de ${u.nombre}: ${PERM[d.v]}`); },
+  'usu-estado': d => { const u = N.us.find(x => x.id === d.id), e = d.v; if (!u) return; const permiso = u.estado === 'pendiente' ? (S.perm || {})[d.id] || 'reg' : u.estado === 'activo' ? u.permiso : u.permiso === 'admin' ? 'reg' : u.permiso;
+    if (e === 'bloqueado' && !confirm(`¿Bloquear a ${u.nombre}? Se borrarán los datos de la app en su celular y lo que no haya enviado se pierde.`)) return; if (e === 'rechazado' && !confirm(`¿Rechazar la solicitud de ${u.nombre}?`)) return;
+    if (e === 'activo' && permiso === 'admin' && !confirm(`${u.nombre} podrá cambiar todo y decidir quién usa la app. ¿Continuar?`)) return;
+    cambiarUsuario(d.id, {estado: e, permiso}, `${u.nombre}: ${e === 'activo' ? 'acceso activado' : e === 'bloqueado' ? 'acceso bloqueado' : 'solicitud rechazada'}`); },
   'nube-ya': async () => { const ok = await sincronizar(); toast(ok ? 'Todo está al día' : ocupado() ? 'Guarda primero los ajustes que cambiaste' : N && N.error || 'No se pudo sincronizar', 3500); },
-  'nube-quitar': async () => { if (!confirm(`¿Desconectar este celular? Los registros se quedan aquí y en Google, pero dejarán de actualizarse entre sí.${nPend() ? ` Hay ${nPend()} cambios que todavía no se enviaron.` : ''}`)) return; await quitarN(); render(); toast('Desconectado'); },
   respaldo, restaurar: () => $('#f-restaurar').click(), csv: d => csv(d.v),
-  'cfg-guardar': () => { const c = S.cfg, n = k => parseFloat($('#c-' + k).value); ['planta', 'inspector', 'jefe'].forEach(k => { c[k] = $('#c-' + k).value.trim(); }); if (n('metaBpm') > 0 && n('metaBpm') <= 100) c.metaBpm = n('metaBpm'); if (n('metaPers') >= 0) c.metaPers = n('metaPers');
+  'cfg-guardar': () => { const c = S.cfg, n = k => parseFloat($('#c-' + k).value); ['planta', 'inspector', 'jefe'].forEach(k => { if ($('#c-' + k)) c[k] = $('#c-' + k).value.trim(); }); if (!esAdmin()) { guardarCfg(); render(); return toast('Ajustes guardados'); } if (n('metaBpm') > 0 && n('metaBpm') <= 100) c.metaBpm = n('metaBpm'); if (n('metaPers') >= 0) c.metaPers = n('metaPers');
     const l = $('#c-areas').value.split('\n').map(x => x.trim()).filter(Boolean); if (l.length) c.areas = [...new Set(l)]; guardarCfg(); render(); toast('Ajustes guardados'); },
   'demo-borrar': async () => {
     const l = demos(); if (!l.length || !confirm(`¿Borrar los ${l.length} datos de ejemplo? Tus registros reales no se tocan.`)) return;
     l.forEach(x => S.recs.delete(x.id)); invalidar(); render(); await DB.del('rec', l.map(x => x.id)); await DB.del('fotos', l.flatMap(x => [...(x.fotos || []), ...(x.fotosCierre || [])])); toast('Datos de ejemplo borrados'); },
-  'borrar-todo': async () => { if (!confirm(`¿Borrar los ${S.recs.size} registros y todas las fotos de este celular? ${N ? 'Este celular quedará desconectado. Lo que ya está en Google y en los otros celulares se conserva.' : 'No se puede deshacer.'}`) || !confirm('¿Ya guardaste una copia de seguridad? Toca Aceptar para borrar todo.')) return; if (N) await quitarN(); await DB.tx('rec', 'readwrite', s => { s.clear(); }); await DB.tx('fotos', 'readwrite', s => { s.clear(); }); S.recs.clear(); invalidar(); irA('inicio'); toast('Datos borrados'); },
   instalar: async () => { const p = S.instalable; if (!p) return; p.prompt(); await p.userChoice; S.instalable = null; render(); },
-  'bienvenida-ok': () => { S.cfg.planta = $('#b-planta').value.trim(); S.cfg.inspector = $('#b-inspector').value.trim(); S.cfg.visto = 1; guardarCfg(); render(); cerrarHoja(); },
 };
-document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b) return; const f = ACC[b.dataset.act]; if (f) { e.preventDefault(); f(b.dataset); } });
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b || b.disabled) return; const f = ACC[b.dataset.act]; if (f && (!puerta() || /^(acc-|aplicar|buscar)/.test(b.dataset.act))) { e.preventDefault(); f(b.dataset); } });
 document.addEventListener('change', e => {
   const t = e.target, d = t.dataset;
   if (['f-camara', 'f-galeria'].includes(t.id)) { const l = [...t.files]; t.value = ''; agregarFotos(l); }
   else if (t.id === 'f-restaurar') { const f = t.files[0]; t.value = ''; if (f) restaurar(f); }
   else if (d.ch === 'cat') { S.cat = t.value; S.max = 40; render(); }
-  else if (d.ins) { const i = S.recs.get(S.insp); if (d.ins === 'fecha' && (!t.value || t.value > hoyISO())) return render(); guardar({...i, [d.ins]: t.value}); if (d.ins === 'fecha') obsDe(i.id).forEach(o => guardar({...o, fecha: t.value, compromiso: o.compromiso === o.fecha ? t.value : o.compromiso < t.value ? t.value : o.compromiso, ...(o.cierre === o.fecha ? {cierre: t.value} : {})})); }
+  else if (d.ins) { const i = S.recs.get(S.insp); if (d.ins === 'fecha' && (!t.value || t.value > hoyISO())) return render(); guardar({...i, [d.ins]: t.value}); if (d.ins === 'fecha') obsDe(i.id).filter(puede).forEach(o => guardar({...o, fecha: t.value, compromiso: o.compromiso === o.fecha ? t.value : o.compromiso < t.value ? t.value : o.compromiso, ...(o.cierre === o.fecha ? {cierre: t.value} : {})})); }
   else if (d.inf) { if (t.type === 'checkbox') F[d.inf] = t.checked; else { F[d.inf] = t.value; F.k = ''; if (F.a && F.b) abrirInforme(); } }
   else if ('area' in d && F) { leer(); F.otraArea = t.value === '*'; F.area = F.otraArea ? '' : t.value; repintar(); }
   else if ('cerrado' in d && F) F.estado = t.checked ? 'cerrado' : 'abierto';
@@ -967,7 +1056,7 @@ document.addEventListener('input', e => {
 
 /* ================= Arranque ================= */
 async function leerTodo() { S.recs = new Map((await DB.all('rec')).map(r => [r.id, r])); S.cfg = {...S.cfg, ...((await DB.get('kv', 'cfg')) || {})}; N = (await DB.get('kv', 'nube')) || null; invalidar(); }
-setInterval(() => { if (!document.hidden) sincronizar(); }, 30000);
+setInterval(() => { if (document.hidden) return; if (puerta() !== S.puerta) render(); sincronizar(); }, 30000);
 addEventListener('online', () => pronto(500));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pronto(300); });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.instalable = e; if (S.view === 'inicio') render(); });
@@ -975,12 +1064,11 @@ addEventListener('appinstalled', () => { S.instalable = null; render(); });
 (async function () {
   try { await DB.open(); await leerTodo(); IA.clave = (await DB.get('kv', 'ia')) || ''; }
   catch (e) { $('#vista').innerHTML = '<div class="vacio">No se pudo abrir el almacenamiento del celular. Revisa que no estés en modo incógnito.</div>'; return; }
+  if (N && !N.uid) Object.assign(N, {uid: 'u' + uid(), tok: llaveNueva(), nombre: S.cfg.inspector || 'Sin nombre', ok: Date.now()});   // conectado antes de la 1.13
+  if (N) { N.reloj = Math.max(Date.now(), N.reloj || 0); await DB.lote().catch(() => {}); }
   render(); if (NAT && NAT.lista) NAT.lista();   // avisa que esta versión abrió bien
   const b = await DB.get('kv', 'borrador');
-  if (!S.cfg.visto && !S.cfg.planta) abrirHoja(`${cabHoja('Bienvenido')}<p>Registra tus inspecciones y observaciones, genera el informe en PDF y mira si la planta mejora.</p>
-    <label class="campo"><span>Planta</span><input id="b-planta" placeholder="Ej.: Planta Lima"></label><label class="campo"><span>Tu nombre (sale en el informe)</span><input id="b-inspector" autocapitalize="words"></label>
-    <button class="btn pri" data-act="bienvenida-ok">Empezar</button><button class="btn" style="margin-top:10px" data-act="restaurar">Cargar mi historial o una copia</button>${nubeVa() ? '<button class="btn" style="margin-top:10px" data-act="nube-bienvenida">Ya uso la app en otro celular</button>' : ''}`);
-  else if (b && b.modo === 'obs') { F = b; pintarObs(); toast('Recuperamos la observación que estabas escribiendo', 3500); }
+  if (!puerta() && b && b.modo === 'obs') { F = b; pintarObs(); toast('Recuperamos la observación que estabas escribiendo', 3500); }
   pronto(300);
   if (!NAT && 'serviceWorker' in navigator && location.hostname !== 'localhost') {
     const habia = !!navigator.serviceWorker.controller; let ya = false;

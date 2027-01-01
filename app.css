@@ -109,3 +109,7 @@ summary{color:var(--pri);font-weight:700;font-size:14.5px;padding:8px 0;cursor:p
 .nube{display:flex;align-items:center;gap:8px;width:100%;margin:0 0 12px;padding:4px 2px;min-height:40px;font-size:14px;color:var(--sub);text-align:left}
 .nube svg{width:22px;height:22px;flex:none;fill:none;stroke:var(--pri);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 a.btn{display:flex;color:inherit;align-items:center;justify-content:center;text-decoration:none}
+.cerrada nav{display:none}
+.puerta{padding:14vh 12px 0;text-align:center}.puerta h1{font-size:24px;line-height:1.2;margin:18px 0 8px}.puerta p{color:var(--sub);margin:0 0 22px}.puerta .campo{text-align:left}.puerta p.error{color:var(--mal);margin:8px 0}
+.sello{width:84px;height:84px;margin:0 auto;border-radius:50%;display:grid;place-items:center;background:var(--suave);color:var(--pri)}.sello.ojo{background:var(--ojo-bg);color:var(--ojo)}.sello.mal{background:var(--mal-bg);color:var(--mal)}
+.sello svg{width:44px;height:44px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
