@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB) y en la cuenta de Google del administrador, que decide quién puede usar la app. */
 'use strict';
-const VERSION = '1.14.0';
+const VERSION = '1.14.1';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -398,13 +398,13 @@ function vAjustes() {
   ${ad ? secAj('metas', 'Metas', `Checklist ${c.metaBpm}%, personal máximo ${c.metaPers} al mes`, `<div class="dos" style="margin:8px 0 14px;align-items:end"><label class="campo"><span>Checklist BPM y PHS (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
     <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div>${g}`)
   + secAj('areas', 'Áreas de la planta', `${c.areas.length} ${c.areas.length === 1 ? 'área' : 'áreas'}`, `<p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7" style="margin-bottom:12px">${esc(c.areas.join('\n'))}</textarea>${g}`) : ''}
-  <h2 class="sec">Copias y Excel</h2>
+  <h2 class="sec">${ad ? 'Copias y Excel' : 'Copias'}</h2>
   ${secAj('nube', 'Copia automática', estadoN(), vNube())}
   ${ad ? secAj('copia', 'Copia en un archivo', c.respaldo ? 'Última copia: ' + fNum(c.respaldo) : 'Opcional', `<p class="ayuda">Tus datos ya se guardan solos en Google. Úsala si quieres tener además un archivo.</p>
     <button class="btn" data-act="respaldo">Guardar copia de seguridad</button>
     <button class="btn" style="margin-top:10px" data-act="restaurar">Cargar una copia o el historial</button>`) : ''}
-  ${secAj('excel', 'Llevar a Excel', 'Observaciones y personal', `<p class="ayuda">Mismas columnas que tus hojas «Observaciones» y «BPM del personal».</p>
-    <div class="fila-btns"><button class="btn" data-act="csv" data-v="obs">Observaciones</button><button class="btn" data-act="csv" data-v="pers">Personal</button></div>`)}
+  ${ad ? secAj('excel', 'Llevar a Excel', 'Observaciones y personal', `<p class="ayuda">Mismas columnas que tus hojas «Observaciones» y «BPM del personal».</p>
+    <div class="fila-btns"><button class="btn" data-act="csv" data-v="obs">Observaciones</button><button class="btn" data-act="csv" data-v="pers">Personal</button></div>`) : ''}
   <h2 class="sec">Aplicación</h2>
   ${secAj('ia', 'Mejorar texto con IA', IA.clave ? 'Activada en este celular' : 'Sin activar', `${ayudaIA}${IA.clave ? '<button class="btn" data-act="ia-quitar">Quitar la clave</button>' : `${campoIA}<button class="btn" data-act="ia-guardar">Guardar clave</button>`}`)}
   ${NAT && NAT.buscarVersion ? `<button class="btn" style="margin-top:10px" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}`;
@@ -1036,7 +1036,7 @@ const ACC = {
     if (e === 'activo' && permiso === 'admin' && !confirm(`${u.nombre} podrá cambiar todo y decidir quién usa la app. ¿Continuar?`)) return;
     cambiarUsuario(d.id, {estado: e, permiso}, `${u.nombre}: ${e === 'activo' ? 'acceso activado' : e === 'bloqueado' ? 'acceso bloqueado' : 'solicitud rechazada'}`); },
   'nube-ya': async () => { const ok = await sincronizar(); toast(ok ? 'Todo está al día' : ocupado() ? 'Guarda primero los ajustes que cambiaste' : N && N.error || 'No se pudo sincronizar', 3500); },
-  respaldo, restaurar: () => $('#f-restaurar').click(), csv: d => csv(d.v),
+  respaldo, restaurar: () => $('#f-restaurar').click(), csv: d => esAdmin() ? csv(d.v) : toast('Solo el administrador puede llevar los datos a Excel', 3500),
   'cfg-guardar': () => { const c = S.cfg, n = k => parseFloat($('#c-' + k).value); ['planta', 'inspector', 'jefe'].forEach(k => { if ($('#c-' + k)) c[k] = $('#c-' + k).value.trim(); }); if (!esAdmin()) { guardarCfg(); render(); return toast('Ajustes guardados'); } if (n('metaBpm') > 0 && n('metaBpm') <= 100) c.metaBpm = n('metaBpm'); if (n('metaPers') >= 0) c.metaPers = n('metaPers');
     const l = $('#c-areas').value.split('\n').map(x => x.trim()).filter(Boolean); if (l.length) c.areas = [...new Set(l)]; guardarCfg(); render(); toast('Ajustes guardados'); },
   'demo-borrar': async () => {
