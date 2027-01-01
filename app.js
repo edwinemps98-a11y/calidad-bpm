@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
-   Todo se guarda en el celular (IndexedDB). No se envía ningún dato a ningún servidor. */
+   Todo se guarda en el celular (IndexedDB) y, si el usuario lo conecta, también en su propia cuenta de Google. */
 'use strict';
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -53,6 +53,15 @@ const DB = {
   get(st, k) { return this.tx(st, 'readonly', s => s.get(k)); },
   put(st, arr) { return arr.length ? this.tx(st, 'readwrite', s => { arr.forEach(r => s.put(r)); }) : Promise.resolve(); },
   del(st, ids) { return ids.length ? this.tx(st, 'readwrite', s => { ids.forEach(i => s.delete(i)); }) : Promise.resolve(); },
+  claves(st) { return this.tx(st, 'readonly', s => s.getAllKeys()); },
+  /* Registros, fotos sobrantes, ajustes y lo pendiente de enviar se escriben juntos: o todo o nada. */
+  lote(poner = [], quitar = [], fotos = []) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(['rec', 'fotos', 'kv'], 'readwrite'), o = k => t.objectStore(k);
+      poner.forEach(r => o('rec').put(r)); quitar.forEach(i => o('rec').delete(i)); fotos.forEach(i => o('fotos').delete(i)); o('kv').put(S.cfg, 'cfg'); if (N) o('kv').put(N, 'nube');
+      t.oncomplete = () => res(); t.onerror = t.onabort = () => rej(t.error);
+    });
+  },
   set(k, v) { return this.tx('kv', 'readwrite', s => s.put(v, k)); },
 };
 
@@ -106,7 +115,7 @@ const ITEMS = [
 /* ================= Estado y cálculos ================= */
 const CFG0 = {planta: '', inspector: '', jefe: '', metaBpm: 85, metaPers: 18, areas: AREAS, respaldo: ''};
 const S = {recs: new Map(), cfg: {...CFG0}, view: 'inicio', filtro: 'abiertas', cat: '', q: '', max: 40, sems: 4, pareto: 'bpm', insp: null, falta: false, urls: new Map(), instalable: null};
-const guardarCfg = () => DB.set('cfg', S.cfg);
+const guardarCfg = () => { if (N && !igual(recCfg(), N.cfg)) { if (!('cfg' in N.pend)) N.pend.cfg = N.v.cfg ? N.cfg : null; N.cfg = recCfg(); pronto(); } return DB.lote(); };
 let _obs = null, _rep = null, _sem = null;
 const invalidar = () => { _obs = _rep = _sem = null; };
 const obs = () => _obs || (_obs = [...S.recs.values()].filter(r => r.tipo === 'obs').sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0)));
@@ -213,10 +222,10 @@ function frecuentes(campo, base = [], filtro = () => true) {
 
 async function guardar(r) {
   r.act = Date.now(); if (!r.creado) r.creado = r.act;
-  S.recs.set(r.id, r); invalidar(); render();
-  try { await DB.put('rec', [r]); } catch (e) { toast('No se pudo guardar: el celular está sin espacio', 5000); }
+  marcar(r.id); S.recs.set(r.id, r); invalidar(); render();
+  try { await DB.lote([r]); pronto(); } catch (e) { toast('No se pudo guardar: el celular está sin espacio', 5000); }
 }
-async function borrarObs(o) { S.recs.delete(o.id); invalidar(); await DB.del('rec', [o.id]); await DB.del('fotos', [...(o.fotos || []), ...(o.fotosCierre || [])]); render(); await revisarListas(); }
+async function borrarObs(o) { marcar(o.id); S.recs.delete(o.id); invalidar(); await DB.lote([], [o.id], fotosDe(o)); pronto(); render(); await revisarListas(); }
 /* Si se quita la observación que respondía un ítem, el checklist terminado queda incompleto: vuelve a «En curso». */
 async function revisarListas() {
   for (const i of listas()) if (i.pct == null) { const R = respDe(i), f = ITEMS.find(it => !R[it.n]); if (f) { await guardar({...i, listo: false}); toast(`El checklist del ${fCorta(i.fecha)} volvió a «En curso»: falta responder el ítem ${f.n}`, 4500); } }
@@ -246,7 +255,7 @@ async function agregarFotos(files) {
 async function verFotos() {
   for (const im of $$('img[data-foto]')) {
     const id = im.dataset.foto; im.removeAttribute('data-foto');
-    if (!S.urls.has(id)) { const f = await DB.get('fotos', id); if (!f) { im.alt = 'Foto no disponible'; continue; } S.urls.set(id, URL.createObjectURL(f.blob)); }
+    if (!S.urls.has(id)) { let f = await DB.get('fotos', id); if (!f && N) { im.alt = 'Descargando foto…'; await traerFotos([id]); f = await DB.get('fotos', id); } if (!f) { im.alt = N ? 'Foto todavía no disponible' : 'Foto no disponible'; continue; } S.urls.set(id, URL.createObjectURL(f.blob)); }
     im.src = S.urls.get(id);
   }
 }
@@ -270,12 +279,13 @@ const porUrgencia = (a, b) => (a.compromiso || a.fecha).localeCompare(b.compromi
 function vInicio() {
   const h = hoyISO(), ab = obs().filter(o => o.estado !== 'cerrado').sort(porUrgencia), ven = ab.filter(o => estado(o) === 'vencido').length;
   const pend = insps().find(i => !i.listo), ult = semanasBpm(1)[0], meta = S.cfg.metaBpm / 100;
-  const avisar = obs().length > 5 && (!S.cfg.respaldo || dias(S.cfg.respaldo, h) > 14);
+  const avisar = !N && obs().length > 5 && (!S.cfg.respaldo || dias(S.cfg.respaldo, h) > 14);
   return `${cab(S.cfg.planta || 'BPM y PHS', fLarga(h))}
   ${S.instalable ? '<button class="banner" data-act="instalar">Toca aquí para instalar la app en tu celular</button>' : ''}
   ${S.nueva ? '<button class="banner" data-act="aplicar">Hay una versión nueva. Toca para actualizar ahora.</button>' : ''}
   ${demos().length ? `<button class="banner" data-act="demo-borrar">Estás viendo ${demos().length} datos de ejemplo, no son registros reales. Toca para borrarlos.</button>` : ''}
   ${avisar ? `<button class="banner" data-act="respaldo">${S.cfg.respaldo ? `Tu última copia de seguridad fue hace ${dias(S.cfg.respaldo, h)} días` : 'Todavía no tienes una copia de seguridad'}. Toca para guardarla ahora.</button>` : ''}
+  ${N ? nubeFalla() ? `<button class="banner" data-act="nube-ver">La copia automática no está funcionando. ${esc(N.error)} Toca para revisar.</button>` : `<button class="nube" data-act="nube-ver"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19a5 5 0 0 1-.5-9.970A6 6 0 0 1 18 10a4.500 4.500 0 0 1 0 9zM9 14l2 2 4-4"/></svg><span class="nube-est">${esc(estadoN())}</span></button>` : ''}
   <button class="principal" data-act="${pend ? 'insp-abrir' : 'insp-nueva'}" ${pend ? `data-id="${esc(pend.id)}"` : ''}>${ic('check')}<span><b>${pend ? 'Continuar inspección' : 'Nueva inspección BPM'}</b>${pend ? `${Object.keys(respDe(pend)).length} de ${ITEMS.length} ítems, del ${fCorta(pend.fecha)}` : `Checklist de ${ITEMS.length} ítems`}</span></button>
   <div class="tiles">
     <button class="tile ${ult ? ult.p >= meta ? 'bien' : 'mal' : ''}" data-act="nav" data-v="kpi"><span>Cumplimiento</span><b>${ult ? pct(ult.p) : '–'}</b><small>${ult ? `${ult.s}, meta ${S.cfg.metaBpm}%` : 'sin inspecciones'}</small></button>
@@ -380,7 +390,8 @@ function vAjustes() {
     <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div></div>
   <div class="card"><h3>Áreas de la planta</h3><p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7">${esc(c.areas.join('\n'))}</textarea></div>
   <button class="btn pri" data-act="cfg-guardar">Guardar ajustes</button>
-  <div class="card"><h3>Copia de seguridad</h3><p class="ayuda">Los datos y las fotos viven solo en este celular. Guarda una copia cada semana en Drive o en tu correo. ${c.respaldo ? 'Última copia: ' + fNum(c.respaldo) + '.' : ''}</p>
+  ${vNube()}
+  <div class="card"><h3>${N ? 'Copia en un archivo' : 'Copia de seguridad'}</h3><p class="ayuda">${N ? 'Opcional: tus datos ya se guardan solos en Google.' : 'Los datos y las fotos viven solo en este celular. Guarda una copia cada semana en Drive.'} ${c.respaldo ? 'Última copia: ' + fNum(c.respaldo) + '.' : ''}</p>
     <button class="btn" data-act="respaldo">Guardar copia de seguridad</button>
     <button class="btn" style="margin-top:10px" data-act="restaurar">Cargar una copia o el historial</button></div>
   <div class="card"><h3>Llevar a Excel</h3><p class="ayuda">Mismas columnas que tus hojas «Observaciones» y «BPM del personal».</p>
@@ -401,7 +412,7 @@ function ocultarHoja() {
   const h = $('#hoja'); h.hidden = true; h.innerHTML = ''; document.body.style.overflow = '';
   if (F && F.nuevas && F.nuevas.length && !F.guardado) DB.del('fotos', F.nuevas);
   if (F && F.modo === 'obs') DB.set('borrador', null);
-  F = null;
+  F = null; pronto(600);
 }
 const cerrarHoja = () => { if (history.state && history.state.hoja) history.back(); else ocultarHoja(); };
 addEventListener('popstate', () => { if (!$('#hoja').hidden) ocultarHoja(); else if (S.view === 'insp') { S.view = 'insps'; render(); scrollTo(0, 0); } });
@@ -646,6 +657,7 @@ async function informe(op) {
   if (op.fotos) {
     const fs = [...gen, ...per2, ...ant].flatMap(o => [...(o.fotos || []).map(f => [o, f, 'Hallazgo']), ...(o.fotosCierre || []).map(f => [o, f, 'Después de corregir'])]);
     if (fs.length) {
+      const faltan = await traerFotos(fs.map(x => x[1])); if (faltan) toast(faltan === 1 ? 'Falta 1 foto que todavía no llega a este celular' : `Faltan ${faltan} fotos que todavía no llegan a este celular`, 6000);
       y = seccion(d, y, 'Evidencia fotográfica', 250); const w = (d.W - 2 * M - 14) / 2, h = 178; let col = 0;
       for (const [o, id, q] of fs) {
         const f = await DB.get('fotos', id); if (!f) continue;
@@ -703,7 +715,7 @@ const hechaCopia = r => { if (r.copia) { S.cfg.respaldo = hoyISO(); guardarCfg()
 /* ================= Respaldo y Excel ================= */
 const aB64 = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(b); });
 async function respaldo() {
-  toast('Preparando la copia…'); const fotos = [];
+  toast('Preparando la copia…'); const fotos = []; if (await traerFotos(fotosUsadas())) toast('Ojo: la copia va sin las fotos que todavía no llegan a este celular', 5000);
   for (const f of await DB.all('fotos')) fotos.push({id: f.id, w: f.w, h: f.h, data: await aB64(f.blob)});
   hojaListo({blob: new Blob([JSON.stringify({app: 'calidad-bpm', version: VERSION, cfg: S.cfg, registros: [...S.recs.values()], fotos})], {type: 'application/json'}), nombre: `Copia BPM y PHS ${hoyISO()}.json`, copia: true});
 }
@@ -713,7 +725,7 @@ async function restaurar(file) {
     const esF = f => /^\d{4}-\d\d-\d\d$/.test(f || ''), regs = j.registros.filter(r => r && r.id && esF(r.fecha) && (r.tipo === 'insp' || (r.tipo === 'obs' && TIPOS[r.clase]))), n = [];
     for (const r of regs) { const c = S.recs.get(r.id); if (!c || (r.act || 0) > (c.act || 0)) n.push(ej ? {...r, demo: true} : r); }
     const fotos = []; for (const f of j.fotos || []) if (/^data:image\/jpeg;base64,/.test(f.data)) fotos.push({id: f.id, w: f.w, h: f.h, blob: await (await fetch(f.data)).blob()});
-    await DB.put('fotos', fotos); await DB.put('rec', n); n.forEach(r => S.recs.set(r.id, r));
+    await DB.put('fotos', fotos); n.forEach(r => { if (!r.demo) marcar(r.id); S.recs.set(r.id, r); }); await DB.lote(n); pronto();
     for (const k in CFG0) if (j.cfg && j.cfg[k] != null && k !== 'respaldo' && (!S.cfg[k] || String(S.cfg[k]) === String(CFG0[k]))) S.cfg[k] = j.cfg[k];
     guardarCfg(); invalidar(); render(); if (!$('#hoja').hidden) cerrarHoja(); toast(`Se cargaron ${n.length} registros${regs.length - n.length ? ` (${regs.length - n.length} ya estaban)` : ''}`, 4000);
   } catch (e) { toast('Ese archivo no es una copia de esta app', 4000); }
@@ -724,6 +736,147 @@ function csv(modo) {
     : [['N°', 'FECHA', 'MES', 'NOMBRE COMPLETO DEL PERSONAL', 'ÁREA', 'TURNO', 'INCIDENCIA'], ...l.filter(o => o.clase === 'personal').map((o, i) => [i + 1, fNum(o.fecha), MESES[+o.fecha.slice(5, 7) - 1], (o.demo ? '[EJEMPLO] ' : '') + o.persona, (o.area || '').toUpperCase(), (o.turno || '').toUpperCase(), o.incidencia])];
   hojaListo({blob: new Blob(['\ufeff' + f.map(r => r.map(q).join(',')).join('\r\n')], {type: 'text/csv'}), nombre: `${modo === 'obs' ? 'Observaciones' : 'BPM del personal'} ${hoyISO()}.csv`});
 }
+
+/* ================= Copia automática y varios celulares =================
+   Los celulares conectados a la misma hoja de Google (servidor-google/Codigo.gs) comparten registros, fotos y ajustes del informe.
+   N vive solo en este celular (kv «nube») y no va en las copias, porque tiene la clave. v: versión de cada registro en la hoja;
+   pend: cambios sin enviar, con el registro tal como estaba en la hoja (null = la hoja no lo tenía); f: fotos que ya están en Drive. */
+let N = null, sincro = null, relojN = 0, hace = '', sinFoto = {};
+const nubeVa = () => !NAT || !!NAT.nube;   // los APK anteriores al 1.12 no dejan conectarse a la hoja
+const nPend = () => N ? Object.keys(N.pend).length : 0;
+const clon = x => JSON.parse(JSON.stringify(x));
+const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(c => [c, x[c]])) : x);
+const igual = (a, b) => a === b || canon(a) === canon(b);
+const esObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+const mismo = (a, b) => igual({...a, act: 0}, {...b, act: 0});
+const CFG_COMUN = ['planta', 'jefe', 'metaBpm', 'metaPers', 'areas'];   // el nombre del inspector es de cada celular
+const recCfg = () => ({id: 'cfg', tipo: 'cfg', ...Object.fromEntries(CFG_COMUN.map(k => [k, S.cfg[k]]))});
+const localDe = id => id === 'cfg' ? recCfg() : S.recs.get(id);
+const fotosDe = r => r ? [...(r.fotos || []), ...(r.fotosCierre || [])] : [];
+/* Se llama ANTES de cambiar o borrar un registro. Los datos de ejemplo nunca se envían. */
+function marcar(id) { if (!N || id in N.pend) return; const r = S.recs.get(id); if (r && r.demo) return; N.pend[id] = N.v[id] ? r ? clon(r) : {id, del: 1} : null; }
+/* Une tres versiones: b (la última en común), l (este celular) y r (la hoja). Lo que cambió en un solo lado se conserva; si ambos cambiaron el mismo dato, queda el de este celular. */
+function tres(b, l, r) {
+  if (igual(l, r) || igual(l, b)) return r; if (igual(r, b)) return l;
+  if (Array.isArray(l) && Array.isArray(r)) { const a = Array.isArray(b) ? b : []; return [...new Set([...r.filter(x => l.includes(x) || !a.includes(x)), ...l.filter(x => !a.includes(x))])]; }
+  if (!esObj(l) || !esObj(r)) return l;
+  const x = {}; for (const k of new Set([...Object.keys(r), ...Object.keys(l)])) { const v = tres(esObj(b) ? b[k] : undefined, l[k], r[k]); if (v !== undefined) x[k] = v; } return x;
+}
+function unir(b, l, r) {
+  if (l.del && r.del) return r;
+  if (!b) return l.del || (l.act || 0) > (r.act || 0) ? l : r;
+  if (l.del) return mismo(b, r) ? l : r; if (r.del) return mismo(b, l) ? r : l;   // si uno elimina lo que otro modificó, se conserva
+  return {...tres(b, l, r), ...(l.act || r.act ? {act: Math.max(l.act || 0, r.act || 0)} : {})};
+}
+async function pedirN(m, x) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 90000); let txt, j;
+  try { txt = await (await fetch(m.url, {method: 'POST', body: JSON.stringify({clave: m.clave, ...x}), signal: c.signal, referrerPolicy: 'no-referrer'})).text(); }
+  catch (e) { throw Object.assign(new Error('No hay conexión con Google. Revisa tu internet.'), {red: true}); } finally { clearTimeout(t); }
+  try { j = JSON.parse(txt); } catch (e) { throw new Error('Google no respondió como se espera. Revisa la dirección y que el acceso sea «Cualquier persona».'); }
+  if (!j.ok) throw Object.assign(new Error(j.error || 'La hoja respondió con un error.'), {red: j.codigo === 'ocupado'});
+  return j;
+}
+/* No se cambian los registros mientras hay una ventana abierta o ajustes sin guardar. */
+const ocupado = () => !$('#hoja').hidden || $$('#vista input, #vista textarea').some(i => i.value !== i.defaultValue);
+const pronto = (ms = 1500) => { clearTimeout(relojN); if (N) relojN = setTimeout(sincronizar, ms); };
+const reiniciarN = m => { Object.assign(m, {desde: 0, v: {}, f: {}, pend: {cfg: null}, cfg: recCfg()}); for (const r of S.recs.values()) if (!r.demo) m.pend[r.id] = null; };
+function aplicarN(m, env, j) {
+  const poner = [], quitar = [], sobran = []; let llego = 0, unio = false;
+  for (const c of env) if (j.aceptados[c.id]) { m.v[c.id] = j.aceptados[c.id]; mismo(localDe(c.id) || {id: c.id, del: 1}, c.r) ? delete m.pend[c.id] : m.pend[c.id] = c.r; }
+  for (const {v, r} of j.registros) {
+    const id = r.id, l = localDe(id) || {id, del: 1}; let x = r; m.v[id] = v;
+    if (id in m.pend) { x = unir(m.pend[id], l, r); if (mismo(x, r)) delete m.pend[id]; else { m.pend[id] = r; unio = true; } }
+    if (mismo(x, l)) continue; llego++;
+    if (id === 'cfg') { CFG_COMUN.forEach(k => { if (x[k] != null) S.cfg[k] = x[k]; }); m.cfg = recCfg(); continue; }
+    const quedan = x.del ? [] : fotosDe(x); sobran.push(...fotosDe(l).filter(f => !quedan.includes(f)));
+    if (x.del) { S.recs.delete(id); quitar.push(id); } else { S.recs.set(id, x); poner.push(x); }
+  }
+  m.desde = j.seq; return {poner, quitar, sobran, llego, unio};
+}
+/* Envía los cambios, trae los de los demás y luego pasa las fotos. Se llama al abrir la app, al volver a ella, después de guardar y cada 30 segundos. */
+function sincronizar() {
+  if (!N || !nubeVa() || ocupado()) return Promise.resolve(false);
+  return sincro ||= (async () => {
+    const m = N; let llego = 0, unio = false, bien = false;
+    try {
+      for (let i = 0; i < 500 && !bien; i++) {
+        if (ocupado()) return false;
+        const env = Object.keys(m.pend).slice(0, 100).map(id => ({id, v: m.v[id] || 0, r: clon(localDe(id) || {id, del: 1, act: Date.now()})}));
+        if (env.length) hace = 'Guardando…'; pintaN();
+        const j = await pedirN(m, {accion: 'sinc', desde: m.desde, cambios: env});
+        if (N !== m || ocupado()) return false;   // si Google ya guardó algo, la próxima vez se reconoce como igual
+        if (j.id !== m.id) { m.id = j.id; reiniciarN(m); continue; }   // es otra hoja: se envía todo de nuevo
+        const a = aplicarN(m, env, j); llego += a.llego; unio ||= a.unio; invalidar();
+        try { await DB.lote(a.poner, a.quitar, a.sobran); } catch (e) { await leerTodo(); throw new Error('No se pudo guardar. Revisa el espacio del celular.'); }
+        if (j.mas || nPend()) continue;
+        Object.assign(m, {hora: Date.now(), error: '', red: false}); if (llego) { refrescar(); if (m.visto) toast('Llegaron cambios de otro celular'); llego = 0; } m.visto = 1;
+        bien = await pasarFotos(m);
+      }
+      await DB.lote();
+      if (unio) await revisarListas();
+      return bien;
+    } catch (e) { if (N === m) { m.error = e.message; m.red = !!e.red; await DB.lote().catch(() => {}); } return false; }
+    finally { sincro = null; hace = ''; if (llego) refrescar(); if (nPend() && !N.error && !ocupado()) pronto(); pintaN(); }
+  })();
+}
+function refrescar() { if (S.view === 'insp' && !S.recs.has(S.insp)) return irA('insps'); if (!$('#vista').contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') render(); }
+const fotosUsadas = () => [...new Set([...S.recs.values()].filter(r => !r.demo).sort((a, b) => b.fecha.localeCompare(a.fecha)).flatMap(fotosDe))];
+/* Devuelve false si aparecieron cambios por enviar: van antes que las fotos. */
+async function pasarFotos(m) {
+  const hay = new Set(await DB.claves('fotos')), usa = fotosUsadas(), sube = usa.filter(id => hay.has(id) && !m.f[id]), baja = usa.filter(id => !hay.has(id) && !(sinFoto[id] > Date.now() - 6e5));
+  for (let i = 0; i < sube.length; i++) {
+    if (N !== m) return true; if (nPend()) return false; hace = `Guardando fotos: faltan ${sube.length - i}`; pintaN();
+    const f = await DB.get('fotos', sube[i]); if (!f) continue; const r = [...S.recs.values()].find(x => fotosDe(x).includes(f.id));
+    await pedirN(m, {accion: 'foto', id: f.id, nombre: `${r ? r.fecha + ' ' : ''}${f.id}`, w: f.w, h: f.h, data: (await aB64(f.blob)).split(',')[1]}); m.f[f.id] = 1; await DB.lote();
+  }
+  for (let i = 0; i < baja.length; i += 6) { if (N !== m) return true; if (nPend()) return false; hace = `Descargando fotos: faltan ${baja.length - i}`; pintaN(); await bajarFotos(m, baja.slice(i, i + 6)); }
+  return true;
+}
+async function bajarFotos(m, ids) {
+  const j = await pedirN(m, {accion: 'fotos', ids}), l = []; for (const f of j.fotos) l.push({id: f.id, w: f.w, h: f.h, blob: await (await fetch('data:image/jpeg;base64,' + f.data)).blob()});
+  await DB.put('fotos', l); ids.forEach(id => { if (l.some(f => f.id === id)) { m.f[id] = 1; delete sinFoto[id]; } else sinFoto[id] = Date.now(); });
+}
+/* Trae ahora las fotos que falten (al abrir una observación o crear el PDF). Devuelve cuántas no se pudieron traer. */
+async function traerFotos(ids) {
+  const falta = async () => { const hay = new Set(await DB.claves('fotos')); return [...new Set(ids)].filter(id => !hay.has(id)); };
+  const l = await falta(); if (N && nubeVa()) try { for (let i = 0; i < l.length; i += 6) await bajarFotos(N, l.slice(i, i + 6)); } catch (e) { /* sin conexión */ }
+  return l.length ? (await falta()).length : 0;
+}
+const fHora = ms => { const d = new Date(ms), f = isoDate(d); return `${f === hoyISO() ? 'hoy' : fCorta(f)} a las ${z2(d.getHours())}:${z2(d.getMinutes())}`; };
+function estadoN() {
+  if (hace) return hace; if (N.error && !N.red) return N.error; const p = nPend(), u = N.hora ? `Guardado ${fHora(N.hora)}` : 'Todavía no se ha guardado';
+  return p ? `${p === 1 ? 'Hay 1 cambio' : `Hay ${p} cambios`} por enviar${N.error ? p === 1 ? '. Se enviará solo cuando haya internet' : '. Se enviarán solos cuando haya internet' : ''}` : u;
+}
+function pintaN() { if (!N) return; $$('.nube-est').forEach(e => { e.textContent = estadoN(); }); }
+const nubeFalla = () => N && N.error && Date.now() - (N.hora || N.alta) > (N.red ? 1728e5 : 36e5);
+const campoN = `<label class="campo"><span>Código para conectar, o dirección que termina en /exec</span><input id="n-url" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <label class="campo"><span>Clave (solo si pegaste la dirección)</span><input id="n-clave" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label><p class="error" id="f-error"></p>`;
+const vNube = () => `<div class="card"><h3>Copia automática y otros celulares</h3>${!nubeVa() ? '<p class="ayuda">Para usarla, instala el APK 1.12.0 encima del actual, sin desinstalarlo. Tus registros se conservan.</p>'
+  : !N ? '<p class="ayuda">Guarda solos tus registros y fotos en tu cuenta de Google. Los celulares que conectes ven y pueden cambiar la misma información.</p><button class="btn pri" data-act="nube-abrir">Conectar</button>'
+  : `<p><b class="nube-est">${esc(estadoN())}</b></p><p class="ayuda">Cada cambio se guarda solo. Sin internet, se envía cuando vuelve la señal.</p>
+    <button class="btn" data-act="nube-ya">Sincronizar ahora</button><button class="btn" style="margin-top:10px" data-act="nube-otro">Conectar otro celular</button>
+    <a class="btn" style="margin-top:10px" href="${esc(N.hoja)}" target="_blank" rel="noopener noreferrer">Abrir mi hoja de Google</a><button class="btn peligro" style="margin-top:10px" data-act="nube-quitar">Desconectar este celular</button>`}</div>`;
+function abrirNube() { F = null; abrirHoja(`${cabHoja('Conectar este celular')}<p>Si ya usas la app en otro celular, ahí toca <b>Ajustes, Conectar otro celular</b> y pega aquí el código.</p>${campoN}<button class="btn pri" id="b-con" data-act="nube-conectar">Conectar</button>`); }
+const codigoN = () => 'BPMPHS-' + btoa(JSON.stringify([N.url, N.clave]));
+async function conectarN() {
+  let url = $('#n-url').value.trim(), clave = $('#n-clave').value.trim(); const k = url.match(/BPMPHS-([\w+/=]+)/);
+  if (k) try { [url, clave] = JSON.parse(atob(k[1])); } catch (e) { return errorForm('El código está incompleto. Cópialo otra vez.'); }
+  if (!/^https:\/\/script\.google\.com\/(a\/)?macros\/[\w.\/-]+\/exec$/.test(url)) return errorForm('Pega el código completo o la dirección que termina en /exec.');
+  if (!clave) return errorForm('Escribe la clave.');
+  const b = $('#b-con'); b.disabled = true; b.textContent = 'Conectando…'; const libre = () => { b.disabled = false; b.textContent = 'Conectar'; };
+  let j; try { j = await pedirN({url, clave}, {accion: 'hola'}); } catch (e) { libre(); return errorForm(e.message); } libre();
+  const n = [...S.recs.values()].filter(r => !r.demo).length;
+  if (j.registros && n && !confirm(`La hoja tiene ${j.registros} registros y este celular ${n}. Se juntarán y todos los celulares conectados verán lo mismo. ¿Continuar?`)) return;
+  const m = {url, clave, id: j.id, hoja: j.url, alta: Date.now(), hora: 0, error: '', red: false}; reiniciarN(m); N = m; sinFoto = {}; S.cfg.visto = 1;
+  try { await DB.lote(); } catch (e) { N = null; return errorForm('No se pudo guardar. Revisa el espacio del celular.'); }
+  cerrarHoja(); render(); toast('Conectado. Sincronizando…', 3500); pronto(300);
+}
+async function otroCelular() {
+  if (!confirm('Se compartirá un código que da acceso a todos los registros, nombres y fotos. Envíalo solo a tus celulares o a alguien autorizado. ¿Continuar?')) return;
+  const t = codigoN(); if (NAT) { NAT.iniciar(); if (!NAT.compartir(t)) toast('No se pudo compartir el código', 3500); return; }
+  try { if (navigator.share) await navigator.share({text: t}); else { await navigator.clipboard.writeText(t); toast('Código copiado'); } } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir el código', 3500); }
+}
+async function quitarN() { N = null; clearTimeout(relojN); await DB.tx('kv', 'readwrite', s => s.delete('nube')); }
 
 /* ================= Acciones ================= */
 const irA = (v, extra) => { S.view = v; S.max = 40; Object.assign(S, extra || {}); render(); scrollTo(0, 0); };
@@ -752,7 +905,7 @@ const ACC = {
   reabrir: d => { const o = {...S.recs.get(d.id), estado: 'abierto', cierre: ''}; cerrarHoja(); guardar(o); toast('Observación abierta otra vez'); },
   compartir: async d => {
     const o = S.recs.get(d.id), t = `${o.demo ? '[EJEMPLO, no es real] ' : ''}*Observación de calidad* (${fNum(o.fecha)})\n${titulo(o)}${o.area ? '\nÁrea: ' + o.area : ''}${o.resp ? '\nResponsable: ' + o.resp.replace(/\n/g, ', ') : ''}\nCompromiso: ${o.compromiso === o.fecha ? 'Inmediato' : fNum(o.compromiso)}\nEstado: ${EST[estado(o)]}`;
-    const fs = []; for (const id of [...(o.fotos || []), ...(o.fotosCierre || [])].slice(0, 5)) { const f = await DB.get('fotos', id); if (f) fs.push(new File([f.blob], id + '.jpg', {type: 'image/jpeg'})); }
+    const fs = []; await traerFotos(fotosDe(o).slice(0, 5)); for (const id of fotosDe(o).slice(0, 5)) { const f = await DB.get('fotos', id); if (f) fs.push(new File([f.blob], id + '.jpg', {type: 'image/jpeg'})); }
     if (NAT) { if (!await aNativo(fs.map(f => [f.name, f])) || !NAT.compartir(t)) sinEspacio(); return; }
     if (navigator.share) { try { await navigator.share(fs.length && navigator.canShare && navigator.canShare({files: fs}) ? {text: t, files: fs} : {text: t}); return; } catch (e) { if (e.name === 'AbortError') return; } }
     open('https://wa.me/?text=' + encodeURIComponent(t), '_blank', 'noopener');
@@ -772,7 +925,7 @@ const ACC = {
     if (f.length) { S.falta = true; render(); $('#it' + f[0].n).scrollIntoView({block: 'center'}); return toast(R[f[0].n] ? `Falta describir la observación del ítem ${f[0].n}` : `Faltan ${f.length} ítems por completar`, 3500); }
     if (pctInsp(i) == null) return toast('Al menos un ítem debe aplicar', 3500);
     guardar({...i, listo: true}); scrollTo(0, 0); toast(`Inspección terminada: ${pct(pctInsp(i))}`, 3500); },
-  'insp-borrar': async () => { if (!confirm('¿Eliminar esta inspección? Sus observaciones se conservan.')) return; const id = S.insp; S.recs.delete(id); await DB.del('rec', [id]); history.back(); toast('Inspección eliminada'); },
+  'insp-borrar': async () => { if (!confirm('¿Eliminar esta inspección? Sus observaciones se conservan.')) return; const id = S.insp; marcar(id); S.recs.delete(id); invalidar(); await DB.lote([], [id]); pronto(); history.back(); toast('Inspección eliminada'); },
   'insp-pdf': d => hojaListo(pdfInsp(S.recs.get(d.id))),
   informe: () => { F = null; abrirInforme(); }, 'inf-rango': d => { const r = rangoInf(d.v); Object.assign(F, {k: d.v, a: r[0], b: r[1]}); abrirInforme(); },
   'inf-crear': async () => { if (!F.a || !F.b || F.a > F.b) return errorForm('Revisa las fechas.'); const b = $('#b-inf'); b.disabled = true; b.textContent = 'Generando…'; try { hojaListo(await informe({...F})); } catch (e) { console.error(e); b.disabled = false; b.textContent = 'Generar PDF'; errorForm('No se pudo generar el PDF. Prueba sin fotos.'); } },
@@ -780,13 +933,17 @@ const ACC = {
   'arch-compartir': async () => { const r = listo; if (NAT) { if (await aNativo([[r.nombre, r.blob]]) && NAT.compartir('')) hechaCopia(r); else sinEspacio(); return; } try { await navigator.share({files: [new File([r.blob], r.nombre, {type: r.blob.type})], title: r.nombre}); hechaCopia(r); } catch (e) { if (e.name !== 'AbortError') { bajar(r); hechaCopia(r); } } },
   'arch-bajar': async () => { if (NAT) { const r = listo; if (await aNativo([[r.nombre, r.blob]]) && NAT.guardar()) { hechaCopia(r); toast('Guardado en Descargas', 3500); } else sinEspacio(); return; } bajar(listo); hechaCopia(listo); toast('Guardado en Descargas'); },
   aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
+  'nube-bienvenida': () => { S.cfg.planta = $('#b-planta').value.trim(); S.cfg.inspector = $('#b-inspector').value.trim(); abrirNube(); },
+  'nube-abrir': abrirNube, 'nube-conectar': conectarN, 'nube-otro': otroCelular, 'nube-ver': () => irA('ajustes'),
+  'nube-ya': async () => { const ok = await sincronizar(); toast(ok ? 'Todo está al día' : ocupado() ? 'Guarda primero los ajustes que cambiaste' : N && N.error || 'No se pudo sincronizar', 3500); },
+  'nube-quitar': async () => { if (!confirm(`¿Desconectar este celular? Los registros se quedan aquí y en Google, pero dejarán de actualizarse entre sí.${nPend() ? ` Hay ${nPend()} cambios que todavía no se enviaron.` : ''}`)) return; await quitarN(); render(); toast('Desconectado'); },
   respaldo, restaurar: () => $('#f-restaurar').click(), csv: d => csv(d.v),
   'cfg-guardar': () => { const c = S.cfg, n = k => parseFloat($('#c-' + k).value); ['planta', 'inspector', 'jefe'].forEach(k => { c[k] = $('#c-' + k).value.trim(); }); if (n('metaBpm') > 0 && n('metaBpm') <= 100) c.metaBpm = n('metaBpm'); if (n('metaPers') >= 0) c.metaPers = n('metaPers');
     const l = $('#c-areas').value.split('\n').map(x => x.trim()).filter(Boolean); if (l.length) c.areas = [...new Set(l)]; guardarCfg(); render(); toast('Ajustes guardados'); },
   'demo-borrar': async () => {
     const l = demos(); if (!l.length || !confirm(`¿Borrar los ${l.length} datos de ejemplo? Tus registros reales no se tocan.`)) return;
     l.forEach(x => S.recs.delete(x.id)); invalidar(); render(); await DB.del('rec', l.map(x => x.id)); await DB.del('fotos', l.flatMap(x => [...(x.fotos || []), ...(x.fotosCierre || [])])); toast('Datos de ejemplo borrados'); },
-  'borrar-todo': async () => { if (!confirm(`¿Borrar los ${S.recs.size} registros y todas las fotos de este celular? No se puede deshacer.`) || !confirm('¿Ya guardaste una copia de seguridad? Toca Aceptar para borrar todo.')) return; await DB.tx('rec', 'readwrite', s => { s.clear(); }); await DB.tx('fotos', 'readwrite', s => { s.clear(); }); S.recs.clear(); invalidar(); irA('inicio'); toast('Datos borrados'); },
+  'borrar-todo': async () => { if (!confirm(`¿Borrar los ${S.recs.size} registros y todas las fotos de este celular? ${N ? 'Este celular quedará desconectado. Lo que ya está en Google y en los otros celulares se conserva.' : 'No se puede deshacer.'}`) || !confirm('¿Ya guardaste una copia de seguridad? Toca Aceptar para borrar todo.')) return; if (N) await quitarN(); await DB.tx('rec', 'readwrite', s => { s.clear(); }); await DB.tx('fotos', 'readwrite', s => { s.clear(); }); S.recs.clear(); invalidar(); irA('inicio'); toast('Datos borrados'); },
   instalar: async () => { const p = S.instalable; if (!p) return; p.prompt(); await p.userChoice; S.instalable = null; render(); },
   'bienvenida-ok': () => { S.cfg.planta = $('#b-planta').value.trim(); S.cfg.inspector = $('#b-inspector').value.trim(); S.cfg.visto = 1; guardarCfg(); render(); cerrarHoja(); },
 };
@@ -809,17 +966,22 @@ document.addEventListener('input', e => {
 });
 
 /* ================= Arranque ================= */
+async function leerTodo() { S.recs = new Map((await DB.all('rec')).map(r => [r.id, r])); S.cfg = {...S.cfg, ...((await DB.get('kv', 'cfg')) || {})}; N = (await DB.get('kv', 'nube')) || null; invalidar(); }
+setInterval(() => { if (!document.hidden) sincronizar(); }, 30000);
+addEventListener('online', () => pronto(500));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pronto(300); });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.instalable = e; if (S.view === 'inicio') render(); });
 addEventListener('appinstalled', () => { S.instalable = null; render(); });
 (async function () {
-  try { await DB.open(); (await DB.all('rec')).forEach(r => S.recs.set(r.id, r)); S.cfg = {...S.cfg, ...((await DB.get('kv', 'cfg')) || {})}; IA.clave = (await DB.get('kv', 'ia')) || ''; }
+  try { await DB.open(); await leerTodo(); IA.clave = (await DB.get('kv', 'ia')) || ''; }
   catch (e) { $('#vista').innerHTML = '<div class="vacio">No se pudo abrir el almacenamiento del celular. Revisa que no estés en modo incógnito.</div>'; return; }
   render(); if (NAT && NAT.lista) NAT.lista();   // avisa que esta versión abrió bien
   const b = await DB.get('kv', 'borrador');
   if (!S.cfg.visto && !S.cfg.planta) abrirHoja(`${cabHoja('Bienvenido')}<p>Registra tus inspecciones y observaciones, genera el informe en PDF y mira si la planta mejora.</p>
     <label class="campo"><span>Planta</span><input id="b-planta" placeholder="Ej.: Planta Lima"></label><label class="campo"><span>Tu nombre (sale en el informe)</span><input id="b-inspector" autocapitalize="words"></label>
-    <button class="btn pri" data-act="bienvenida-ok">Empezar</button><button class="btn" style="margin-top:10px" data-act="restaurar">Cargar mi historial o una copia</button>`);
+    <button class="btn pri" data-act="bienvenida-ok">Empezar</button><button class="btn" style="margin-top:10px" data-act="restaurar">Cargar mi historial o una copia</button>${nubeVa() ? '<button class="btn" style="margin-top:10px" data-act="nube-bienvenida">Ya uso la app en otro celular</button>' : ''}`);
   else if (b && b.modo === 'obs') { F = b; pintarObs(); toast('Recuperamos la observación que estabas escribiendo', 3500); }
+  pronto(300);
   if (!NAT && 'serviceWorker' in navigator && location.hostname !== 'localhost') {
     const habia = !!navigator.serviceWorker.controller; let ya = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (habia && !ya && $('#hoja').hidden) { ya = true; location.reload(); } });

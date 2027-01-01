@@ -106,3 +106,6 @@ nav button.on{color:var(--pri);font-weight:800}
 .t{width:100%;border-collapse:collapse;font-size:14px}.t td,.t th{padding:7px 4px;border-bottom:1px solid #e8eef0;text-align:right}.t th{color:var(--sub);font-weight:650}.t td:first-child,.t th:first-child{text-align:left}
 summary{color:var(--pri);font-weight:700;font-size:14.5px;padding:8px 0;cursor:pointer}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.nube{display:flex;align-items:center;gap:8px;width:100%;margin:0 0 12px;padding:4px 2px;min-height:40px;font-size:14px;color:var(--sub);text-align:left}
+.nube svg{width:22px;height:22px;flex:none;fill:none;stroke:var(--pri);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+a.btn{display:flex;color:inherit;align-items:center;justify-content:center;text-decoration:none}
