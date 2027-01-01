@@ -1,7 +1,7 @@
 /* BPM y PHS — inspecciones, observaciones con foto, informe PDF e indicadores.
    Todo se guarda en el celular (IndexedDB) y en la cuenta de Google del administrador, que decide quién puede usar la app. */
 'use strict';
-const VERSION = '1.13.0';
+const VERSION = '1.14.0';
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -384,27 +384,35 @@ function vKpi() {
   <p class="ayuda">«Se repiten»: la misma persona con la misma incidencia, o el mismo ítem del checklist en la misma área, dentro de 30 días. Los promedios por semana solo cuentan semanas con registros.</p>`;
 }
 
+/* Cada sección de Ajustes es una lista desplegable. Solo una queda abierta (S.aj) y se recuerda al volver a dibujar. */
+const secAj = (k, t, sub, h) => `<details class="acor" data-aj="${k}" ${S.aj === k ? 'open' : ''}><summary><span><b>${t}</b><small ${k === 'nube' ? 'class="nube-est"' : ''}>${esc(sub)}</small></span></summary><div class="acor-c">${h}</div></details>`;
 function vAjustes() {
-  const c = S.cfg, ad = esAdmin();
+  const c = S.cfg, ad = esAdmin(), g = '<button class="btn pri" data-act="cfg-guardar">Guardar ajustes</button>', porA = porAprobar().length;
   return `${cab('Ajustes', `Versión ${VERSION}, ${S.recs.size} registros`)}
-  ${ad ? `<div class="card"><h3>Usuarios</h3><p class="ayuda">${txtUsuarios()}. Tú decides quién usa la app.</p><button class="btn pri" data-act="usuarios">Ver usuarios</button></div>` : ''}
-  <div class="card"><h3>Datos del informe</h3>
+  ${ad ? `<button class="acor fila-aj" data-act="usuarios"><span><b>Usuarios</b><small>${txtUsuarios()}</small></span></button>` : ''}
+  <h2 class="sec">Informe y KPI</h2>
+  ${secAj('datos', 'Datos del informe', (ad ? [c.planta, c.inspector] : [c.inspector]).filter(Boolean).join(', ') || 'Sin completar', `
     ${ad ? `<label class="campo"><span>Planta</span><input id="c-planta" value="${esc(c.planta)}"></label>` : ''}
     <label class="campo"><span>Responsable de la inspección</span><input id="c-inspector" value="${esc(c.inspector)}" autocapitalize="words"></label>
-    ${ad ? `<label class="campo"><span>Jefe o supervisor de Calidad (opcional)</span><input id="c-jefe" value="${esc(c.jefe)}" autocapitalize="words"></label>` : ''}</div>
-  ${ad ? `<div class="card"><h3>Metas</h3><div class="dos" style="margin-top:8px"><label class="campo"><span>Checklist BPM y PHS (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
-    <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div></div>
-  <div class="card"><h3>Áreas de la planta</h3><p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7">${esc(c.areas.join('\n'))}</textarea></div>` : ''}
-  <button class="btn pri" data-act="cfg-guardar">Guardar ajustes</button>
-  ${vNube()}
-  ${ad ? `<div class="card"><h3>Copia en un archivo</h3><p class="ayuda">Opcional: tus datos ya se guardan solos en Google. ${c.respaldo ? 'Última copia: ' + fNum(c.respaldo) + '.' : ''}</p>
+    ${ad ? `<label class="campo"><span>Jefe o supervisor de Calidad (opcional)</span><input id="c-jefe" value="${esc(c.jefe)}" autocapitalize="words"></label>` : ''}${g}`)}
+  ${ad ? secAj('metas', 'Metas', `Checklist ${c.metaBpm}%, personal máximo ${c.metaPers} al mes`, `<div class="dos" style="margin:8px 0 14px;align-items:end"><label class="campo"><span>Checklist BPM y PHS (%)</span><input id="c-metaBpm" type="number" inputmode="decimal" min="1" max="100" value="${c.metaBpm}"></label>
+    <label class="campo"><span>Personal, máx. al mes</span><input id="c-metaPers" type="number" inputmode="numeric" min="0" value="${c.metaPers}"></label></div>${g}`)
+  + secAj('areas', 'Áreas de la planta', `${c.areas.length} ${c.areas.length === 1 ? 'área' : 'áreas'}`, `<p class="ayuda">Una por línea.</p><textarea id="c-areas" rows="7" style="margin-bottom:12px">${esc(c.areas.join('\n'))}</textarea>${g}`) : ''}
+  <h2 class="sec">Copias y Excel</h2>
+  ${secAj('nube', 'Copia automática', estadoN(), vNube())}
+  ${ad ? secAj('copia', 'Copia en un archivo', c.respaldo ? 'Última copia: ' + fNum(c.respaldo) : 'Opcional', `<p class="ayuda">Tus datos ya se guardan solos en Google. Úsala si quieres tener además un archivo.</p>
     <button class="btn" data-act="respaldo">Guardar copia de seguridad</button>
-    <button class="btn" style="margin-top:10px" data-act="restaurar">Cargar una copia o el historial</button></div>` : ''}
-  <div class="card"><h3>Llevar a Excel</h3><p class="ayuda">Mismas columnas que tus hojas «Observaciones» y «BPM del personal».</p>
-    <div class="fila-btns"><button class="btn" data-act="csv" data-v="obs">Observaciones</button><button class="btn" data-act="csv" data-v="pers">Personal</button></div></div>
-  ${NAT && NAT.buscarVersion ? `<button class="btn" style="margin-bottom:10px" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}
-  <div class="card"><h3>Mejorar texto con IA</h3>${ayudaIA}${IA.clave ? '<p><b>Activada en este celular.</b></p><button class="btn" data-act="ia-quitar">Quitar la clave</button>' : `${campoIA}<button class="btn" data-act="ia-guardar">Guardar clave</button>`}</div>`;
+    <button class="btn" style="margin-top:10px" data-act="restaurar">Cargar una copia o el historial</button>`) : ''}
+  ${secAj('excel', 'Llevar a Excel', 'Observaciones y personal', `<p class="ayuda">Mismas columnas que tus hojas «Observaciones» y «BPM del personal».</p>
+    <div class="fila-btns"><button class="btn" data-act="csv" data-v="obs">Observaciones</button><button class="btn" data-act="csv" data-v="pers">Personal</button></div>`)}
+  <h2 class="sec">Aplicación</h2>
+  ${secAj('ia', 'Mejorar texto con IA', IA.clave ? 'Activada en este celular' : 'Sin activar', `${ayudaIA}${IA.clave ? '<button class="btn" data-act="ia-quitar">Quitar la clave</button>' : `${campoIA}<button class="btn" data-act="ia-guardar">Guardar clave</button>`}`)}
+  ${NAT && NAT.buscarVersion ? `<button class="btn" style="margin-top:10px" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}`;
 }
+$('#vista').addEventListener('toggle', e => {
+  const k = e.target.dataset.aj; if (!k || !e.target.isConnected) return;
+  if (e.target.open) { S.aj = k; $$('#vista [data-aj]').forEach(x => { if (x !== e.target) x.open = false; }); } else if (S.aj === k) S.aj = '';
+}, true);
 
 /* ================= Ventana inferior ================= */
 let F = null;   // formulario abierto
@@ -861,8 +869,8 @@ function estadoN() {
 }
 function pintaN() { if (!N) return; $$('.nube-est').forEach(e => { e.textContent = estadoN(); }); }
 const nubeFalla = () => N && N.error && Date.now() - (N.hora || N.alta) > (N.red ? 1728e5 : 36e5);
-const vNube = () => `<div class="card"><h3>Copia automática</h3><p><b class="nube-est">${esc(estadoN())}</b></p><p class="ayuda">Cada cambio se guarda solo. Sin internet, se envía cuando vuelve la señal.${N.perm === 'admin' ? '' : ` Tu permiso: ${PERM[N.perm]}.`}</p>
-    <button class="btn" data-act="nube-ya">Sincronizar ahora</button>${esAdmin() && N.hoja ? `<a class="btn" style="margin-top:10px" href="${esc(N.hoja)}" target="_blank" rel="noopener noreferrer">Abrir mi hoja de Google</a>` : ''}</div>`;
+const vNube = () => `<p class="ayuda">Cada cambio se guarda solo. Sin internet, se envía cuando vuelve la señal.${N.perm === 'admin' ? '' : ` Tu permiso: ${PERM[N.perm]}.`}</p>
+    <button class="btn" data-act="nube-ya">Sincronizar ahora</button>${esAdmin() && N.hoja ? `<a class="btn" style="margin-top:10px" href="${esc(N.hoja)}" target="_blank" rel="noopener noreferrer">Abrir mi hoja de Google</a>` : ''}`;
 
 /* ================= Acceso y usuarios =================
    La app solo abre si el administrador aceptó este celular. La hoja decide quién entra y qué puede cambiar (Codigo.gs, entrar_ y puede_);
@@ -1019,7 +1027,7 @@ const ACC = {
   'arch-compartir': async () => { const r = listo; if (NAT) { if (await aNativo([[r.nombre, r.blob]]) && NAT.compartir('')) hechaCopia(r); else sinEspacio(); return; } try { await navigator.share({files: [new File([r.blob], r.nombre, {type: r.blob.type})], title: r.nombre}); hechaCopia(r); } catch (e) { if (e.name !== 'AbortError') { bajar(r); hechaCopia(r); } } },
   'arch-bajar': async () => { if (NAT) { const r = listo; if (await aNativo([[r.nombre, r.blob]]) && NAT.guardar()) { hechaCopia(r); toast('Guardado en Descargas', 3500); } else sinEspacio(); return; } bajar(listo); hechaCopia(listo); toast('Guardado en Descargas'); },
   aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
-  'nube-ver': () => irA('ajustes'), usuarios: () => irA('usuarios'), invitar,
+  'nube-ver': () => irA('ajustes', {aj: 'nube'}), usuarios: () => irA('usuarios'), invitar,
   'acc-pedir': pedirAcceso, 'acc-revisar': revisarAcceso, 'acc-otro': async () => { if (!confirm('¿Usar otro código? Tendrás que pedir acceso otra vez.')) return; N = null; clearTimeout(relojN); await DB.tx('kv', 'readwrite', s => s.delete('nube')); render(); },
   'usu-ver': d => { const u = N.us.find(x => x.id === d.id); if (u) verUsuario(u); },
   'usu-perm': d => { const u = N.us.find(x => x.id === d.id); if (!u) return; if (u.estado === 'pendiente') { S.perm[d.id] = d.v; return render(); } if (u.permiso !== d.v && (d.v !== 'admin' || confirm(`${u.nombre} podrá cambiar todo y decidir quién usa la app. ¿Continuar?`))) cambiarUsuario(d.id, {permiso: d.v}, `Permiso de ${u.nombre}: ${PERM[d.v]}`); },
